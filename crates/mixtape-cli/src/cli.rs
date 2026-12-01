@@ -201,9 +201,7 @@ pub fn run_command(
         Command::Tui => unreachable!("handled in main"),
         Command::Sync(args) => cmd_sync(&config, profile_override.as_deref(), args, lang),
         Command::Preview(args) => cmd_preview(&config, profile_override.as_deref(), args, lang),
-        Command::Playlists(args) => {
-            cmd_playlists(&config, profile_override.as_deref(), args, lang)
-        }
+        Command::Playlists(args) => cmd_playlists(&config, profile_override.as_deref(), args, lang),
         Command::Devices(args) => cmd_devices(&config, profile_override.as_deref(), args, lang),
         Command::Stats(args) => cmd_stats(&config, profile_override.as_deref(), args, lang),
         Command::Profiles { action } => cmd_profiles(
@@ -531,11 +529,7 @@ fn print_change_group(title: &str, items: &[&mixtape_core::sync::FileChange], la
     }
     println!("\n{title} ({}):", items.len());
     for item in items.iter().take(40) {
-        println!(
-            "  {:>9}  {}",
-            format_bytes(item.size_bytes),
-            item.rel_path
-        );
+        println!("  {:>9}  {}", format_bytes(item.size_bytes), item.rel_path);
     }
     if items.len() > 40 {
         println!("{}", i18n::cli_more_files(lang, items.len() - 40));
@@ -557,11 +551,7 @@ fn print_space_impact(sp: &mixtape_core::discovery::DiskSpace, needed: u64, lang
         SpaceStatus::LowSpace { margin_bytes } => {
             println!(
                 "{}",
-                i18n::cli_space_low(
-                    lang,
-                    &format_bytes(margin_bytes),
-                    &format_bytes(needed),
-                )
+                i18n::cli_space_low(lang, &format_bytes(margin_bytes), &format_bytes(needed),)
             );
         }
         SpaceStatus::Insufficient { deficit_bytes } => {
@@ -861,7 +851,11 @@ fn cmd_profiles(
                 )
             );
             for (name, prof) in &config.profiles {
-                let marker = if name == &config.active_profile { "*" } else { " " };
+                let marker = if name == &config.active_profile {
+                    "*"
+                } else {
+                    " "
+                };
                 println!(" {marker} {:<16} {}", name, prof.description);
             }
         }

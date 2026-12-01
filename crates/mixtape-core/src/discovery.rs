@@ -149,9 +149,7 @@ pub fn find_smb_mount_in(
                     let mut matched_share = false;
                     for kv in rest.split(',') {
                         if let Some((k, v)) = kv.split_once('=') {
-                            if k.eq_ignore_ascii_case("server")
-                                && v.eq_ignore_ascii_case(server)
-                            {
+                            if k.eq_ignore_ascii_case("server") && v.eq_ignore_ascii_case(server) {
                                 matched_server = true;
                             } else if k.eq_ignore_ascii_case("share")
                                 && v.eq_ignore_ascii_case(share)
@@ -182,7 +180,10 @@ pub fn find_smb_mount_in(
             }
             if let Ok(hosts) = fs::read_dir(&smb_root) {
                 for host_entry in hosts.flatten() {
-                    let host_name = host_entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    let host_name = host_entry
+                        .file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
                     if host_name == server_lower || host_name.ends_with(&server_lower) {
                         let direct_share = host_entry.path().join(share);
                         if direct_share.is_dir() {
@@ -426,10 +427,10 @@ fn collect_lsblk_node(
     }
 
     let own_rm = node.rm.unwrap_or(parent_rm);
-    let own_tran = clean_opt_str(node.tran.as_deref())
-        .or_else(|| parent_tran.map(ToOwned::to_owned));
-    let own_model = clean_opt_str(node.model.as_deref())
-        .or_else(|| parent_model.map(ToOwned::to_owned));
+    let own_tran =
+        clean_opt_str(node.tran.as_deref()).or_else(|| parent_tran.map(ToOwned::to_owned));
+    let own_model =
+        clean_opt_str(node.model.as_deref()).or_else(|| parent_model.map(ToOwned::to_owned));
 
     if !node.children.is_empty() {
         for child in &node.children {
@@ -442,7 +443,11 @@ fn collect_lsblk_node(
             );
         }
         // Solo incluimos el disco padre si además está montado directamente.
-        if node.mountpoint.as_deref().is_none_or(|m| m.trim().is_empty() || m == "[SWAP]") {
+        if node
+            .mountpoint
+            .as_deref()
+            .is_none_or(|m| m.trim().is_empty() || m == "[SWAP]")
+        {
             return;
         }
     }
@@ -456,13 +461,13 @@ fn collect_lsblk_node(
     let tran_is_removable = own_tran
         .as_deref()
         .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "usb" | "mmc" | "sd"));
-    let mount_is_media = mountpoint.as_deref().is_some_and(|p| {
-        p.starts_with("/run/media") || p.starts_with("/media")
-    });
+    let mount_is_media = mountpoint
+        .as_deref()
+        .is_some_and(|p| p.starts_with("/run/media") || p.starts_with("/media"));
     let removable = own_rm || tran_is_removable || mount_is_media;
 
-    let dev_path = clean_opt_str(node.path.as_deref())
-        .unwrap_or_else(|| format!("/dev/{}", node.name));
+    let dev_path =
+        clean_opt_str(node.path.as_deref()).unwrap_or_else(|| format!("/dev/{}", node.name));
 
     out.push(StorageDevice {
         name: node.name.clone(),
@@ -502,7 +507,9 @@ pub fn mount_block_device(dev_path: &str) -> Result<String> {
         });
     }
 
-    let gio_out = Command::new("gio").args(["mount", "-d", dev_path]).output()?;
+    let gio_out = Command::new("gio")
+        .args(["mount", "-d", dev_path])
+        .output()?;
     if gio_out.status.success() {
         Ok(String::from_utf8_lossy(&gio_out.stdout).trim().to_string())
     } else {
@@ -574,11 +581,17 @@ pub fn resolve_destination(
     match dest {
         DestinationConfig::Path { path } => {
             if !path.is_dir() {
-                return Err(MixtapeError::DestinationNotFound(path.display().to_string()));
+                return Err(MixtapeError::DestinationNotFound(
+                    path.display().to_string(),
+                ));
             }
             let matched_dev = devices
                 .iter()
-                .find(|d| d.mountpoint.as_deref().is_some_and(|mp| path.starts_with(mp)))
+                .find(|d| {
+                    d.mountpoint
+                        .as_deref()
+                        .is_some_and(|mp| path.starts_with(mp))
+                })
                 .cloned();
             let space = disk_space(path).ok();
             Ok(ResolvedDestination {
@@ -599,9 +612,11 @@ pub fn resolve_destination(
             let label_clean = label.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
             let by_uuid = uuid_clean.and_then(|u| {
-                devices
-                    .iter()
-                    .find(|d| d.uuid.as_deref().is_some_and(|du| du.eq_ignore_ascii_case(u)))
+                devices.iter().find(|d| {
+                    d.uuid
+                        .as_deref()
+                        .is_some_and(|du| du.eq_ignore_ascii_case(u))
+                })
             });
             let (matched, matched_label, match_kind) = if let Some(dev) = by_uuid {
                 let u = uuid_clean.unwrap_or_default().to_string();
@@ -611,9 +626,11 @@ pub fn resolve_destination(
                     DestinationMatchKind::Uuid(u),
                 )
             } else if let Some(lbl) = label_clean {
-                let dev = devices
-                    .iter()
-                    .find(|d| d.label.as_deref().is_some_and(|dl| dl.eq_ignore_ascii_case(lbl)));
+                let dev = devices.iter().find(|d| {
+                    d.label
+                        .as_deref()
+                        .is_some_and(|dl| dl.eq_ignore_ascii_case(lbl))
+                });
                 (
                     dev,
                     format!("Etiqueta '{lbl}'"),
@@ -699,8 +716,8 @@ mod tests {
         fs::remove_dir_all(run_user.join("gvfs")).unwrap();
 
         // GVFS con usuario/dominio extra
-        let gvfs_user =
-            run_user.join("gvfs/smb-share:domain=WORKGROUP,server=192.168.1.100,share=music,user=demo");
+        let gvfs_user = run_user
+            .join("gvfs/smb-share:domain=WORKGROUP,server=192.168.1.100,share=music,user=demo");
         fs::create_dir_all(&gvfs_user).unwrap();
         let found = find_smb_mount_in(run_user, "192.168.1.100", "music").unwrap();
         assert_eq!(found, (gvfs_user, SourceMethod::Gvfs));

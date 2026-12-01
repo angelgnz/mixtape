@@ -336,10 +336,7 @@ pub fn detect_system_theme() -> ResolvedTheme {
     }
 
     if let Some(cfg_dir) = dirs::config_dir() {
-        for rel in [
-            "gtk-4.0/settings.ini",
-            "gtk-3.0/settings.ini",
-        ] {
+        for rel in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
             let p = cfg_dir.join(rel);
             if let Ok(content) = fs::read_to_string(&p)
                 && let Some(theme) = parse_gtk_settings_ini(&content)
@@ -399,11 +396,15 @@ mod tests {
         assert_eq!(parse_gsettings_color_scheme("'default'\n"), None);
 
         assert_eq!(
-            parse_gtk_settings_ini("[Settings]\ngtk-theme-name=Adwaita\ngtk-application-prefer-dark-theme=1\n"),
+            parse_gtk_settings_ini(
+                "[Settings]\ngtk-theme-name=Adwaita\ngtk-application-prefer-dark-theme=1\n"
+            ),
             Some(ResolvedTheme::Dark)
         );
         assert_eq!(
-            parse_gtk_settings_ini("[Settings]\ngtk-theme-name=Adwaita\ngtk-application-prefer-dark-theme=0\n"),
+            parse_gtk_settings_ini(
+                "[Settings]\ngtk-theme-name=Adwaita\ngtk-application-prefer-dark-theme=0\n"
+            ),
             Some(ResolvedTheme::Light)
         );
         assert_eq!(

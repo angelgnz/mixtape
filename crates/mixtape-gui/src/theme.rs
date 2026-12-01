@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
-    Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Vec2, WidgetInfo,
+    Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Vec2, WidgetInfo,
 };
 use mixtape_core::discovery::SpaceStatus;
 use mixtape_core::theme::ResolvedTheme;
@@ -65,10 +65,7 @@ impl Palette {
 
         let (accent_on_fill, accent_fill) =
             if contrast_ratio(accent, dark_ink) >= contrast_ratio(accent, light_ink) {
-                (
-                    dark_ink,
-                    ensure_contrast(accent, dark_ink, 4.55, light_ink),
-                )
+                (dark_ink, ensure_contrast(accent, dark_ink, 4.55, light_ink))
             } else {
                 (
                     light_ink,
@@ -171,13 +168,13 @@ impl Palette {
     }
 
     /// Encabezado principal de sección.
-    pub fn section_heading(&self, ui: &mut egui::Ui, title: &str) {
+    pub fn section_heading(&self, ui: &mut egui::Ui, title: &str) -> Response {
         ui.label(
             RichText::new(title)
                 .size(14.5)
                 .strong()
                 .color(self.text_primary),
-        );
+        )
     }
 
     /// Subtítulo discreto dentro de una sección o formulario.
@@ -219,15 +216,11 @@ impl Palette {
 
     /// Botón principal con color de acento y contraste AA verificado.
     pub fn accent_button(&self, ui: &mut egui::Ui, text: &str) -> Response {
-        let btn = egui::Button::new(
-            RichText::new(text)
-                .strong()
-                .color(self.accent_on_fill),
-        )
-        .fill(self.accent_fill)
-        .stroke(Stroke::NONE)
-        .corner_radius(RADIUS_CONTROL)
-        .min_size(Vec2::new(0.0, 30.0));
+        let btn = egui::Button::new(RichText::new(text).strong().color(self.accent_on_fill))
+            .fill(self.accent_fill)
+            .stroke(Stroke::NONE)
+            .corner_radius(RADIUS_CONTROL)
+            .min_size(Vec2::new(0.0, 30.0));
         ui.add(btn)
     }
 
@@ -341,7 +334,10 @@ impl Palette {
         for frac in [0.25_f32, 0.50, 0.75] {
             let x = rect.left() + rect.width() * frac;
             painter.line_segment(
-                [Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom() - 2.0)],
+                [
+                    Pos2::new(x, rect.top() + 2.0),
+                    Pos2::new(x, rect.bottom() - 2.0),
+                ],
                 Stroke::new(1.0, self.bg_card),
             );
         }
@@ -349,8 +345,13 @@ impl Palette {
         if let Some(delta) = delta_label {
             ui.add_space(4.0);
             ui.add(
-                egui::Label::new(RichText::new(delta).size(11.5).strong().color(delta_text_col))
-                    .truncate(),
+                egui::Label::new(
+                    RichText::new(delta)
+                        .size(11.5)
+                        .strong()
+                        .color(delta_text_col),
+                )
+                .truncate(),
             );
         }
 
@@ -373,11 +374,7 @@ impl Palette {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(right) = right_text {
-                    ui.label(
-                        RichText::new(right)
-                            .size(11.5)
-                            .color(self.text_secondary),
-                    );
+                    ui.label(RichText::new(right).size(11.5).color(self.text_secondary));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(
@@ -411,8 +408,7 @@ impl Palette {
             Some(val) => {
                 let fill_w = rect.width() * val.clamp(0.0, 1.0);
                 if fill_w > 0.5 {
-                    let fill_rect =
-                        Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+                    let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
                     painter.rect_filled(fill_rect, CornerRadius::same(4), state_color);
                 }
             }
@@ -431,7 +427,10 @@ impl Palette {
         for frac_tick in [0.25_f32, 0.50, 0.75] {
             let x = rect.left() + rect.width() * frac_tick;
             painter.line_segment(
-                [Pos2::new(x, rect.top() + 1.5), Pos2::new(x, rect.bottom() - 1.5)],
+                [
+                    Pos2::new(x, rect.top() + 1.5),
+                    Pos2::new(x, rect.bottom() - 1.5),
+                ],
                 Stroke::new(1.0, self.bg_card),
             );
         }
@@ -440,9 +439,8 @@ impl Palette {
             Some(r) => format!("{left_text} — {r}"),
             None => left_text.to_string(),
         };
-        response.widget_info(|| {
-            WidgetInfo::labeled(Role::ProgressIndicator, true, accessible.clone())
-        });
+        response
+            .widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, accessible.clone()));
     }
 }
 
@@ -459,10 +457,13 @@ pub fn accent_chip(
     } else {
         palette.text_secondary
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), text_col);
-    let desired = Vec2::new((galley.size().x + 42.0).max(96.0), (galley.size().y + 14.0).max(32.0));
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), text_col);
+    let desired = Vec2::new(
+        (galley.size().x + 42.0).max(96.0),
+        (galley.size().y + 14.0).max(32.0),
+    );
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let painter = ui.painter();
 
@@ -508,104 +509,24 @@ pub fn accent_chip(
     response
 }
 
-/// Opción seleccionable compacta para tema/idioma con estados hover/pressed/focus, marca de verificación y rol accesible.
-pub fn option_card(
-    ui: &mut egui::Ui,
-    id_salt: impl egui::AsIdSalt,
-    title: &str,
-    selected: bool,
-    palette: &Palette,
-) -> Response {
-    let bg_idx = ui.painter().add(Shape::Noop);
-    let inner = Frame::new()
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(24.0);
-            ui.horizontal_centered(|ui| {
-                ui.label(
-                    RichText::new(title)
-                        .size(13.5)
-                        .strong()
-                        .color(palette.text_primary),
-                );
-                if selected {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (chk_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                        let p = ui.painter();
-                        let stroke = Stroke::new(1.8, palette.accent_text);
-                        p.line_segment(
-                            [
-                                Pos2::new(chk_rect.left() + 2.0, chk_rect.center().y),
-                                Pos2::new(chk_rect.center().x - 1.0, chk_rect.bottom() - 3.0),
-                            ],
-                            stroke,
-                        );
-                        p.line_segment(
-                            [
-                                Pos2::new(chk_rect.center().x - 1.0, chk_rect.bottom() - 3.0),
-                                Pos2::new(chk_rect.right() - 2.0, chk_rect.top() + 3.0),
-                            ],
-                            stroke,
-                        );
-                    });
-                }
-            });
-        });
-
-    let rect = inner.response.rect;
-    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
-    let pressed = resp.is_pointer_button_down_on();
-
-    let fill = if pressed {
-        palette.border_subtle
-    } else if selected || resp.hovered() {
-        palette.bg_control_hover
-    } else {
-        palette.bg_control
-    };
-    let stroke = if selected {
-        Stroke::new(1.5, palette.accent_text)
-    } else if resp.hovered() || pressed {
-        Stroke::new(1.0, palette.border_active)
-    } else {
-        Stroke::new(1.0, palette.border_subtle)
-    };
-
-    ui.painter().set(
-        bg_idx,
-        egui::epaint::RectShape::new(rect, RADIUS_CONTROL, fill, stroke, StrokeKind::Inside),
-    );
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            RADIUS_CONTROL,
-            Stroke::new(2.0, palette.accent_text),
-            StrokeKind::Inside,
-        );
-    }
-
-    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, title));
-    resp
-}
-
 /// Instala las fuentes proporcional y monoespaciada del sistema una sola vez al arrancar.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
     if let Some(sans_bytes) = load_first_font(SANS_CANDIDATES) {
-        fonts
-            .font_data
-            .insert("sys_sans".to_owned(), Arc::new(FontData::from_owned(sans_bytes)));
+        fonts.font_data.insert(
+            "sys_sans".to_owned(),
+            Arc::new(FontData::from_owned(sans_bytes)),
+        );
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
             fam.insert(0, "sys_sans".to_owned());
         }
     }
     if let Some(mono_bytes) = load_first_font(MONO_CANDIDATES) {
-        fonts
-            .font_data
-            .insert("sys_mono".to_owned(), Arc::new(FontData::from_owned(mono_bytes)));
+        fonts.font_data.insert(
+            "sys_mono".to_owned(),
+            Arc::new(FontData::from_owned(mono_bytes)),
+        );
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
             fam.insert(0, "sys_mono".to_owned());
         }
@@ -785,8 +706,17 @@ mod tests {
                 }
 
                 let alpha = if p.is_dark { 28 } else { 22 };
-                let target = if p.is_dark { Color32::WHITE } else { Color32::BLACK };
-                for sem in [p.semantic_ok, p.semantic_warn, p.semantic_err, p.semantic_info] {
+                let target = if p.is_dark {
+                    Color32::WHITE
+                } else {
+                    Color32::BLACK
+                };
+                for sem in [
+                    p.semantic_ok,
+                    p.semantic_warn,
+                    p.semantic_err,
+                    p.semantic_info,
+                ] {
                     let bg = blend_over(sem, p.bg_card, alpha);
                     let fg = ensure_contrast(sem, bg, 4.6, target);
                     assert!(

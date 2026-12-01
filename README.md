@@ -32,19 +32,79 @@ Sincronizador de música hacia tarjetas Micro SD / reproductores portátiles (DA
 
 ---
 
-## Compilación e instalación
+## Instalación
+
+### Repositorio de paquetes firmado (`angelgnz/packages`)
+
+- **Ubuntu / Debian / Mint / Pop!_OS (`apt`)**:
+
+  ```sh
+  curl -fsSL https://angelgnz.github.io/packages/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/angelgnz-packages.gpg
+  echo "deb [arch=amd64 signed-by=/usr/share/keyrings/angelgnz-packages.gpg] https://angelgnz.github.io/packages/apt stable main" | sudo tee /etc/apt/sources.list.d/angelgnz-packages.list
+  sudo apt update && sudo apt install mixtape
+  ```
+
+- **Fedora Workstation (`dnf`)**:
+
+  ```sh
+  sudo curl -fsSL https://angelgnz.github.io/packages/rpm/angelgnz-packages.repo -o /etc/yum.repos.d/angelgnz-packages.repo
+  sudo dnf install mixtape
+  ```
+
+- **Fedora Atomic / Silverblue (`rpm-ostree`)**:
+
+  ```sh
+  sudo curl -fsSL https://angelgnz.github.io/packages/rpm/angelgnz-packages.repo -o /etc/yum.repos.d/angelgnz-packages.repo
+  rpm-ostree install mixtape
+  ```
+
+- **openSUSE (`zypper`)**:
+
+  ```sh
+  sudo rpm --import https://angelgnz.github.io/packages/gpg.key
+  sudo zypper ar -f https://angelgnz.github.io/packages/rpm angelgnz-packages
+  sudo zypper refresh && sudo zypper in mixtape
+  ```
+
+- **Arch Linux / EndeavourOS / CachyOS (`pacman`)**:
+
+  ```sh
+  curl -fsSL https://angelgnz.github.io/packages/gpg.key | sudo pacman-key --add -
+  sudo pacman-key --lsign-key 4663D045FAB8BFB786EFCDE1246A5814FD9D8BB8
+  grep -qxF '[angelgnz]' /etc/pacman.conf || printf '\n[angelgnz]\nSigLevel = Required DatabaseOptional\nServer = https://angelgnz.github.io/packages/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+  sudo pacman -Syu mixtape
+  ```
+
+### Paquetes precompilados (GitHub Releases)
+
+Descarga el instalador correspondiente desde [GitHub Releases](../../releases):
+
+- **Debian / Ubuntu**: `sudo apt install ./mixtape_*_amd64.deb`
+- **Fedora / RHEL / openSUSE**: `sudo dnf install ./mixtape-*.x86_64.rpm`
+- **Arch Linux**: `sudo pacman -U mixtape-*.pkg.tar.zst` (o compila con `makepkg -si` desde [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD))
+- **AppImage universal**: `chmod +x mixtape-*-x86_64.AppImage && ./mixtape-*-x86_64.AppImage`
+- **Tarball universal**: extrae `mixtape-*-linux-x86_64.tar.gz` y ejecuta `sudo ./install.sh` (o `PREFIX="$HOME/.local" ./install.sh`)
+
+### Nix Flake
+
+```sh
+nix run github:angelgnz/mixtape
+```
+
+---
+
+## Compilación desde fuente
 
 ```bash
 git clone https://github.com/angelgnz/mixtape.git
 cd mixtape
-cargo build --release
+cargo build --release --locked
 ```
 
-Para instalar ambos binarios en `~/.local/bin`:
+Para instalar ambos binarios con el script incluido:
 
 ```bash
-install -Dm755 target/release/mixtape ~/.local/bin/mixtape
-install -Dm755 target/release/mixtape-gui ~/.local/bin/mixtape-gui
+sudo ./packaging/install.sh
 ```
 
 ---
@@ -65,7 +125,7 @@ active_profile = "microsd"
 [ui]
 language = "system" # "system" | "es" | "en"
 theme = "system"    # "system" | "light" | "dark"
-accent = "#E59A3C"
+accent = "#C85A32"
 
 [profiles.microsd]
 description = "Micro SD principal desde servidor SMB local"

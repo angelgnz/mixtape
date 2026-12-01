@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="label-clip">
+      <rect x="72" y="124" width="368" height="196" rx="16" />
+    </clipPath>
+  </defs>
+
+  <!-- App badge tile -->
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#181A20" stroke="#2D323E" stroke-width="6" />
+
+  <!-- Cassette shell -->
+  <rect x="44" y="102" width="424" height="310" rx="28" fill="#242833" stroke="#3A4152" stroke-width="5" />
+
+  <!-- Corner screw accents -->
+  <circle cx="68" cy="126" r="7" fill="#575D6B" />
+  <circle cx="444" cy="126" r="7" fill="#575D6B" />
+  <circle cx="68" cy="390" r="7" fill="#575D6B" />
+  <circle cx="444" cy="390" r="7" fill="#575D6B" />
+
+  <!-- Warm paper cassette label -->
+  <g clip-path="url(#label-clip)">
+    <rect x="72" y="124" width="368" height="196" fill="#F6F4F0" />
+    <rect x="72" y="124" width="368" height="54" fill="#C85A32" />
+    <rect x="72" y="178" width="368" height="8" fill="#A04422" />
+    <rect x="96" y="145" width="128" height="12" rx="6" fill="#FAF8F5" opacity="0.92" />
+    <rect x="356" y="145" width="60" height="12" rx="6" fill="#181A20" opacity="0.28" />
+  </g>
+
+  <!-- Center tape window & spools cutout -->
+  <rect x="122" y="206" width="268" height="84" rx="42" fill="#181A20" stroke="#303543" stroke-width="4" />
+
+  <!-- Magnetic tape strip -->
+  <rect x="184" y="236" width="144" height="24" rx="4" fill="#303543" />
+  <rect x="196" y="244" width="120" height="8" rx="4" fill="#C85A32" />
+
+  <!-- Left reel -->
+  <circle cx="172" cy="248" r="30" fill="#ECEEF2" />
+  <circle cx="172" cy="248" r="14" fill="#181A20" />
+  <path d="M172 223 L172 234 M194 261 L184 255 M150 261 L160 255" stroke="#181A20" stroke-width="5" stroke-linecap="round" />
+
+  <!-- Right reel -->
+  <circle cx="340" cy="248" r="30" fill="#ECEEF2" />
+  <circle cx="340" cy="248" r="14" fill="#181A20" />
+  <path d="M340 223 L340 234 M362 261 L352 255 M318 261 L328 255" stroke="#181A20" stroke-width="5" stroke-linecap="round" />
+
+  <!-- Bottom trapezoidal head bridge -->
+  <path d="M 124 412 L 150 344 L 362 344 L 388 412 Z" fill="#16181E" stroke="#3A4152" stroke-width="4" stroke-linejoin="round" />
+  <circle cx="182" cy="382" r="11" fill="#9BA2B0" />
+  <circle cx="330" cy="382" r="11" fill="#9BA2B0" />
+  <rect x="234" y="372" width="14" height="20" rx="4" fill="#C85A32" />
+  <rect x="264" y="372" width="14" height="20" rx="4" fill="#C85A32" />
+</svg>

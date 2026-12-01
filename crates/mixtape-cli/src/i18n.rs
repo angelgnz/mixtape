@@ -547,20 +547,20 @@ pub fn cli_low_space_warn(lang: Language, needed: &str, margin: &str) -> String 
         Language::Es => format!(
             "⚠️  Advertencia: espacio ajustado tras copiar {needed} (margen restante: {margin})."
         ),
-        Language::En => format!(
-            "⚠️  Warning: tight space after copying {needed} (remaining margin: {margin})."
-        ),
+        Language::En => {
+            format!("⚠️  Warning: tight space after copying {needed} (remaining margin: {margin}).")
+        }
     }
 }
 
 pub fn cli_insufficient_force(lang: Language, deficit: &str) -> String {
     match lang {
-        Language::Es => format!(
-            "⚠️  Espacio insuficiente (faltan {deficit}), continuando por --force..."
-        ),
-        Language::En => format!(
-            "⚠️  Insufficient space (short by {deficit}), continuing due to --force..."
-        ),
+        Language::Es => {
+            format!("⚠️  Espacio insuficiente (faltan {deficit}), continuando por --force...")
+        }
+        Language::En => {
+            format!("⚠️  Insufficient space (short by {deficit}), continuing due to --force...")
+        }
     }
 }
 
@@ -666,18 +666,17 @@ pub fn cli_space_low(lang: Language, margin: &str, needed: &str) -> String {
     }
 }
 
-pub fn cli_space_insufficient(
-    lang: Language,
-    deficit: &str,
-    avail: &str,
-    needed: &str,
-) -> String {
+pub fn cli_space_insufficient(lang: Language, deficit: &str, avail: &str, needed: &str) -> String {
     match lang {
         Language::Es => {
-            format!("❌ Espacio insuficiente: faltan {deficit} (disponible {avail}, requerido {needed}).")
+            format!(
+                "❌ Espacio insuficiente: faltan {deficit} (disponible {avail}, requerido {needed})."
+            )
         }
         Language::En => {
-            format!("❌ Insufficient space: short by {deficit} (available {avail}, required {needed}).")
+            format!(
+                "❌ Insufficient space: short by {deficit} (available {avail}, required {needed})."
+            )
         }
     }
 }
@@ -761,8 +760,12 @@ pub fn cli_smb_not_mounted_line(lang: Language, server: &str, share: &str) -> St
 
 pub fn cli_configured_dest(lang: Language, profile: &str, uuid: &str, label: &str) -> String {
     match lang {
-        Language::Es => format!("Destino configurado en '{profile}': UUID={uuid}, Etiqueta={label}"),
-        Language::En => format!("Configured destination in '{profile}': UUID={uuid}, Label={label}"),
+        Language::Es => {
+            format!("Destino configurado en '{profile}': UUID={uuid}, Etiqueta={label}")
+        }
+        Language::En => {
+            format!("Configured destination in '{profile}': UUID={uuid}, Label={label}")
+        }
     }
 }
 
@@ -888,7 +891,9 @@ pub fn tui_dry_run_summary(
 ) -> String {
     match lang {
         Language::Es => {
-            format!("Simulación lista: +{added} nuevos, ~{updated} act., -{deleted} borrados ({bytes}).")
+            format!(
+                "Simulación lista: +{added} nuevos, ~{updated} act., -{deleted} borrados ({bytes})."
+            )
         }
         Language::En => {
             format!("Dry-run ready: +{added} added, ~{updated} upd., -{deleted} del. ({bytes}).")
@@ -1110,7 +1115,9 @@ pub fn tui_changes_title(lang: Language, total: usize) -> String {
 pub fn tui_devices_title(lang: Language, count: usize, filter_btn: &str) -> String {
     match lang {
         Language::Es => {
-            format!("Dispositivos ({count}) — [a] {filter_btn} | [o] Montar | [Enter] Asignar al perfil")
+            format!(
+                "Dispositivos ({count}) — [a] {filter_btn} | [o] Montar | [Enter] Asignar al perfil"
+            )
         }
         Language::En => {
             format!("Devices ({count}) — [a] {filter_btn} | [o] Mount | [Enter] Assign to profile")

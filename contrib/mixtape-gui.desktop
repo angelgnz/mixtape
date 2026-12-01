@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mixtape
+GenericName=Music Sync & Playlist Manager
+GenericName[es]=Sincronizador de Música y Listas
+Comment=Sync music libraries to Micro SD cards and DAPs with M3U/M3U8 playlist generation
+Comment[es]=Sincroniza bibliotecas musicales hacia tarjetas Micro SD y DAPs generando listas M3U/M3U8
+Exec=/usr/bin/mixtape-gui
+Icon=mixtape
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=music;sync;rsync;microsd;dap;m3u;m3u8;playlist;smb;

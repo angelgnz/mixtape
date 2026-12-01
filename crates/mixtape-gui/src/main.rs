@@ -23,13 +23,11 @@ use mixtape_core::config::{
     SyncOptions,
 };
 use mixtape_core::discovery::{
-    ResolvedDestination, ResolvedSource, SpaceStatus, StorageDevice, check_space,
-    discover_devices, mount_block_device, mount_smb_gio, resolve_destination, resolve_source,
+    ResolvedDestination, ResolvedSource, SpaceStatus, StorageDevice, check_space, discover_devices,
+    mount_block_device, mount_smb_gio, resolve_destination, resolve_source,
 };
 use mixtape_core::format::{format_bytes, format_duration};
-use mixtape_core::i18n::{
-    Language, LanguageMode, detect_system_language, resolve_language,
-};
+use mixtape_core::i18n::{Language, LanguageMode, detect_system_language, resolve_language};
 use mixtape_core::playlist::{PlaylistKind, PlaylistReport, generate_playlists};
 use mixtape_core::stats::{LibraryStats, scan_library};
 use mixtape_core::sync::{
@@ -40,6 +38,8 @@ use mixtape_core::theme::{
     format_hex_rgb, parse_hex_rgb, resolve_theme_mode,
 };
 use theme::*;
+
+const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 enum LangArg {
@@ -192,6 +192,104 @@ enum GuiEvent {
     SystemThemeDetected(ResolvedTheme),
 }
 
+fn validate_source_fields(
+    is_smb: bool,
+    server: &str,
+    share: &str,
+    local_path: &str,
+    lang: Language,
+) -> Option<&'static str> {
+    let s = i18n::strings(lang);
+    if is_smb {
+        if server.trim().is_empty() || share.trim().is_empty() {
+            return Some(s.toast_profile_invalid_smb);
+        }
+    } else if local_path.trim().is_empty() {
+        return Some(s.toast_profile_invalid_local);
+    }
+    None
+}
+
+fn labeled_text_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    width: f32,
+    hint: Option<&str>,
+) {
+    let lbl = ui.label(label);
+    let mut edit = egui::TextEdit::singleline(value).desired_width(width);
+    if let Some(hint_text) = hint {
+        edit = edit.hint_text(hint_text);
+    }
+    ui.add(edit).labelled_by(lbl.id);
+    ui.end_row();
+}
+
+/// Estado editable rápido para cambiar el origen (SMB o ruta local) del perfil activo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourceEditorDraft {
+    is_smb: bool,
+    server: String,
+    share: String,
+    subpath: String,
+    auto_mount: bool,
+    local_path: String,
+}
+
+impl SourceEditorDraft {
+    fn from_source(src: &SourceConfig) -> Self {
+        match src {
+            SourceConfig::Smb {
+                server,
+                share,
+                subpath,
+                auto_mount,
+            } => Self {
+                is_smb: true,
+                server: server.clone(),
+                share: share.clone(),
+                subpath: subpath.clone(),
+                auto_mount: *auto_mount,
+                local_path: String::new(),
+            },
+            SourceConfig::Local { path } => Self {
+                is_smb: false,
+                server: String::new(),
+                share: String::new(),
+                subpath: String::new(),
+                auto_mount: true,
+                local_path: path.display().to_string(),
+            },
+        }
+    }
+
+    fn validate(&self, lang: Language) -> Option<&'static str> {
+        validate_source_fields(
+            self.is_smb,
+            &self.server,
+            &self.share,
+            &self.local_path,
+            lang,
+        )
+    }
+
+    fn to_source(&self) -> SourceConfig {
+        if self.is_smb {
+            SourceConfig::Smb {
+                server: self.server.trim().to_string(),
+                share: self.share.trim().to_string(),
+                subpath: self.subpath.trim().to_string(),
+                auto_mount: self.auto_mount,
+            }
+        } else {
+            SourceConfig::Local {
+                path: PathBuf::from(self.local_path.trim()),
+            }
+        }
+    }
+}
+
 /// Estado editable del formulario de perfiles para evitar mutar la config antes de validar/guardar.
 #[derive(Clone)]
 struct ProfileDraft {
@@ -253,33 +351,39 @@ impl ProfileDraft {
                 ),
             };
 
-        let (dest_is_device, dest_uuid, dest_label, dest_subpath, dest_fallback_path, dest_direct_path) =
-            match &p.destination {
-                DestinationConfig::Device {
-                    uuid,
-                    label,
-                    subpath,
-                    fallback_path,
-                } => (
-                    true,
-                    uuid.clone().unwrap_or_default(),
-                    label.clone().unwrap_or_default(),
-                    subpath.clone().unwrap_or_default(),
-                    fallback_path
-                        .as_ref()
-                        .map(|pb| pb.display().to_string())
-                        .unwrap_or_default(),
-                    String::new(),
-                ),
-                DestinationConfig::Path { path } => (
-                    false,
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    path.display().to_string(),
-                ),
-            };
+        let (
+            dest_is_device,
+            dest_uuid,
+            dest_label,
+            dest_subpath,
+            dest_fallback_path,
+            dest_direct_path,
+        ) = match &p.destination {
+            DestinationConfig::Device {
+                uuid,
+                label,
+                subpath,
+                fallback_path,
+            } => (
+                true,
+                uuid.clone().unwrap_or_default(),
+                label.clone().unwrap_or_default(),
+                subpath.clone().unwrap_or_default(),
+                fallback_path
+                    .as_ref()
+                    .map(|pb| pb.display().to_string())
+                    .unwrap_or_default(),
+                String::new(),
+            ),
+            DestinationConfig::Path { path } => (
+                false,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                path.display().to_string(),
+            ),
+        };
 
         Self {
             description: p.description.clone(),
@@ -315,14 +419,16 @@ impl ProfileDraft {
     }
 
     fn validate(&self, lang: Language) -> Option<&'static str> {
-        let s = i18n::strings(lang);
-        if self.source_is_smb {
-            if self.smb_server.trim().is_empty() || self.smb_share.trim().is_empty() {
-                return Some(s.toast_profile_invalid_smb);
-            }
-        } else if self.local_source_path.trim().is_empty() {
-            return Some(s.toast_profile_invalid_local);
+        if let Some(err) = validate_source_fields(
+            self.source_is_smb,
+            &self.smb_server,
+            &self.smb_share,
+            &self.local_source_path,
+            lang,
+        ) {
+            return Some(err);
         }
+        let s = i18n::strings(lang);
 
         if self.dest_is_device {
             if self.dest_uuid.trim().is_empty()
@@ -472,7 +578,8 @@ struct MixtapeApp {
     // Biblioteca
     library_stats: Option<LibraryStats>,
 
-    // Editor de perfiles
+    // Editor de perfiles y origen rápido
+    source_editor: Option<SourceEditorDraft>,
     editing_profile_key: String,
     draft: ProfileDraft,
     new_profile_name: String,
@@ -601,6 +708,7 @@ impl MixtapeApp {
             last_playlist_report: None,
             last_preview_bytes: None,
             library_stats: None,
+            source_editor: None,
             editing_profile_key: active_name,
             draft,
             new_profile_name: String::new(),
@@ -720,6 +828,7 @@ impl MixtapeApp {
     fn clear_profile_runtime_state(&mut self) {
         self.resolved_source = None;
         self.source_error = None;
+        self.source_editor = None;
         self.resolved_dest = None;
         self.dest_error = None;
         self.unmounted_dest_dev_path = None;
@@ -734,6 +843,64 @@ impl MixtapeApp {
         self.last_playlist_report = None;
         self.last_preview_bytes = None;
         self.library_stats = None;
+    }
+
+    fn toggle_source_editor(&mut self) {
+        if self.source_editor.is_some() {
+            self.source_editor = None;
+        } else if let Some(prof) = self.current_profile() {
+            self.source_editor = Some(SourceEditorDraft::from_source(&prof.source));
+        }
+    }
+
+    fn apply_source_editor(&mut self) {
+        if self.config_write_locked {
+            self.set_toast(i18n::strings(self.lang).toast_config_locked, true);
+            return;
+        }
+        let Some(ed) = self.source_editor.clone() else {
+            return;
+        };
+        if let Some(err_msg) = ed.validate(self.lang) {
+            self.set_toast(err_msg, true);
+            return;
+        }
+
+        let new_source = ed.to_source();
+        let name = self.active_profile_name.clone();
+        let Ok((_, prof)) = self.config.get_profile_mut(Some(&name)) else {
+            self.set_toast(i18n::strings(self.lang).toast_no_active_profile, true);
+            return;
+        };
+        let old_source = prof.source.clone();
+        prof.source = new_source;
+
+        match self.config.save(&self.config_path) {
+            Ok(()) => {
+                if self.editing_profile_key == name {
+                    self.draft.source_is_smb = ed.is_smb;
+                    if ed.is_smb {
+                        self.draft.smb_server = ed.server.trim().to_string();
+                        self.draft.smb_share = ed.share.trim().to_string();
+                        self.draft.smb_subpath = ed.subpath.trim().to_string();
+                        self.draft.smb_auto_mount = ed.auto_mount;
+                    } else {
+                        self.draft.local_source_path = ed.local_path.trim().to_string();
+                    }
+                }
+                self.clear_profile_runtime_state();
+                self.set_toast(i18n::fmt_toast_source_updated(self.lang, &name), false);
+                self.refresh_environment();
+            }
+            Err(e) => {
+                if let Ok((_, prof)) = self.config.get_profile_mut(Some(&name)) {
+                    prof.source = old_source;
+                }
+                let prefix = i18n::strings(self.lang).err_saving_config;
+                let detail = e.display_for(self.lang);
+                self.set_toast(format!("{prefix}: {detail}"), true);
+            }
+        }
     }
 
     fn rebuild_filtered_indices(&mut self) {
@@ -838,9 +1005,10 @@ impl MixtapeApp {
             .last_report
             .as_ref()
             .filter(|r| r.dry_run && !r.cancelled)?;
-        let matches = self.last_preview_bytes.as_ref().is_some_and(|(p, del, _)| {
-            p == &self.active_profile_name && *del == self.delete_mode
-        });
+        let matches = self
+            .last_preview_bytes
+            .as_ref()
+            .is_some_and(|(p, del, _)| p == &self.active_profile_name && *del == self.delete_mode);
         matches.then_some(rep)
     }
 
@@ -851,9 +1019,7 @@ impl MixtapeApp {
         let preview_deficit = self
             .last_preview_bytes
             .as_ref()
-            .filter(|(prof, del, _)| {
-                prof == &self.active_profile_name && *del == self.delete_mode
-            })
+            .filter(|(prof, del, _)| prof == &self.active_profile_name && *del == self.delete_mode)
             .and_then(|(_, _, bytes)| {
                 self.resolved_dest
                     .as_ref()
@@ -1007,8 +1173,8 @@ impl MixtapeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
-            let res =
-                generate_playlists(&dst, &profile.playlists, false).map_err(|e| e.display_for(lang));
+            let res = generate_playlists(&dst, &profile.playlists, false)
+                .map_err(|e| e.display_for(lang));
             let _ = tx.send(GuiEvent::PlaylistsDone(res));
             ctx.request_repaint();
         });
@@ -1136,10 +1302,7 @@ impl MixtapeApp {
         match self.config.save(&self.config_path) {
             Ok(()) => {
                 self.set_toast(
-                    i18n::fmt_toast_saved(
-                        self.lang,
-                        &self.config_path.display().to_string(),
-                    ),
+                    i18n::fmt_toast_saved(self.lang, &self.config_path.display().to_string()),
                     false,
                 );
                 if key == self.active_profile_name {
@@ -1286,9 +1449,7 @@ impl MixtapeApp {
                             self.changes.push(ch);
                         }
                     }
-                    SyncEvent::Started { .. }
-                    | SyncEvent::LogLine(_)
-                    | SyncEvent::Finished(_) => {}
+                    SyncEvent::Started { .. } | SyncEvent::LogLine(_) | SyncEvent::Finished(_) => {}
                 },
                 GuiEvent::SyncPhasePlaylists => {
                     self.active_job = Some(ActiveJob::Playlists);
@@ -1342,7 +1503,8 @@ impl MixtapeApp {
                                     }
                                     Err(e) => {
                                         self.last_sync_error = Some(e.clone());
-                                        let prefix = i18n::strings(self.lang).err_playlist_after_sync;
+                                        let prefix =
+                                            i18n::strings(self.lang).err_playlist_after_sync;
                                         self.set_toast(format!("{msg} {prefix}: {e}"), true);
                                     }
                                 }
@@ -1425,14 +1587,19 @@ impl MixtapeApp {
         }
         let typing = ctx.egui_wants_keyboard_input();
         let popup_open = egui::Popup::is_any_open(ctx);
+        let can_cancel_job = !typing && self.active_job.is_some_and(ActiveJob::is_cancellable);
+        let can_close_source_editor = self.source_editor.is_some();
 
         let action = ctx.input_mut(|i| {
-            if !typing && !popup_open && i.consume_key(Modifiers::NONE, Key::Escape) {
-                return Some(ShortcutAction::CancelJob);
+            if !popup_open && i.consume_key(Modifiers::NONE, Key::Escape) {
+                if can_cancel_job {
+                    return Some(ShortcutAction::CancelJob);
+                }
+                if can_close_source_editor {
+                    return Some(ShortcutAction::CloseSourceEditor);
+                }
             }
-            if i.consume_key(Modifiers::NONE, Key::F5)
-                || i.consume_key(Modifiers::CTRL, Key::R)
-            {
+            if i.consume_key(Modifiers::NONE, Key::F5) || i.consume_key(Modifiers::CTRL, Key::R) {
                 return Some(ShortcutAction::Refresh);
             }
             if i.consume_key(Modifiers::CTRL, Key::S) {
@@ -1457,6 +1624,9 @@ impl MixtapeApp {
                 if self.active_job.is_some_and(ActiveJob::is_cancellable) {
                     self.cancel_flag.store(true, Ordering::Relaxed);
                 }
+            }
+            Some(ShortcutAction::CloseSourceEditor) => {
+                self.source_editor = None;
             }
             Some(ShortcutAction::Refresh) => {
                 if self.active_job.is_none() {
@@ -1490,8 +1660,11 @@ impl MixtapeApp {
                         .color(self.palette.text_primary),
                 );
                 let (rule_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 2.5), Sense::hover());
-                ui.painter()
-                    .rect_filled(rule_rect, CornerRadius::same(1), self.palette.accent_fill);
+                ui.painter().rect_filled(
+                    rule_rect,
+                    CornerRadius::same(1),
+                    self.palette.accent_fill,
+                );
                 ui.add_space(3.0);
                 ui.label(
                     RichText::new(s.subtitle)
@@ -1525,15 +1698,20 @@ impl MixtapeApp {
                     .corner_radius(RADIUS_CONTROL)
                     .min_size(Vec2::new(ui.available_width(), 34.0));
                     let resp = ui.add(btn);
-                    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label_text));
+                    resp.widget_info(|| {
+                        WidgetInfo::selected(Role::Tab, true, selected, label_text)
+                    });
                     if selected {
                         let r = resp.rect;
                         let bar = Rect::from_min_size(
                             Pos2::new(r.left() + 2.0, r.top() + 7.0),
                             Vec2::new(3.0, (r.height() - 14.0).max(8.0)),
                         );
-                        ui.painter()
-                            .rect_filled(bar, CornerRadius::same(2), self.palette.accent_fill);
+                        ui.painter().rect_filled(
+                            bar,
+                            CornerRadius::same(2),
+                            self.palette.accent_fill,
+                        );
                     }
                     if resp.clicked() {
                         self.view = view;
@@ -1591,11 +1769,8 @@ impl MixtapeApp {
                     if job.is_cancellable() && ui.button(s.cancel_btn).clicked() {
                         self.cancel_flag.store(true, Ordering::Relaxed);
                     }
-                    self.palette.status_badge(
-                        ui,
-                        job.label(self.lang),
-                        self.palette.accent_text,
-                    );
+                    self.palette
+                        .status_badge(ui, job.label(self.lang), self.palette.accent_text);
                 } else if let Some((msg, is_err, at)) = &self.toast
                     && at.elapsed() < Duration::from_secs(8)
                 {
@@ -1604,10 +1779,8 @@ impl MixtapeApp {
                     } else {
                         self.palette.semantic_ok
                     };
-                    ui.add(
-                        egui::Label::new(RichText::new(msg).size(12.0).color(color)).truncate(),
-                    )
-                    .on_hover_text(msg);
+                    ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(color)).truncate())
+                        .on_hover_text(msg);
                 }
             });
         });
@@ -1673,13 +1846,95 @@ impl MixtapeApp {
         self.render_changes_panel(ui);
     }
 
+    fn render_source_editor_panel(&mut self, ui: &mut egui::Ui, grid_id: &str) {
+        let lang = self.lang;
+        let s = i18n::strings(lang);
+        let mut save_req = false;
+        let mut cancel_req = false;
+
+        if let Some(ed) = self.source_editor.as_mut() {
+            self.palette.subsection_heading(ui, s.source_editor_heading);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut ed.is_smb, true, s.smb_network);
+                ui.radio_value(&mut ed.is_smb, false, s.local_path);
+            });
+            ui.add_space(6.0);
+
+            let field_w = (ui.available_width() - 172.0).max(140.0);
+            egui::Grid::new(grid_id)
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    if ed.is_smb {
+                        labeled_text_row(
+                            ui,
+                            s.server_label,
+                            &mut ed.server,
+                            field_w,
+                            Some(s.server_hint),
+                        );
+                        labeled_text_row(
+                            ui,
+                            s.share_label,
+                            &mut ed.share,
+                            field_w,
+                            Some(s.share_hint),
+                        );
+                        labeled_text_row(
+                            ui,
+                            s.subpath_label,
+                            &mut ed.subpath,
+                            field_w,
+                            Some(s.subpath_hint),
+                        );
+                        ui.label("");
+                        ui.checkbox(&mut ed.auto_mount, s.auto_mount_chk);
+                        ui.end_row();
+                    } else {
+                        labeled_text_row(
+                            ui,
+                            s.source_path_label,
+                            &mut ed.local_path,
+                            field_w,
+                            Some(s.local_path_hint),
+                        );
+                    }
+                });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.palette.accent_button(ui, s.apply_source_btn).clicked() {
+                        save_req = true;
+                    }
+                    if ui.button(s.cancel_btn).clicked() {
+                        cancel_req = true;
+                    }
+                });
+            });
+        }
+
+        if save_req {
+            self.apply_source_editor();
+        } else if cancel_req {
+            self.source_editor = None;
+        }
+    }
+
     fn render_signal_path_panel(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let s = i18n::strings(lang);
+        let edit_src_lbl = if self.source_editor.is_some() {
+            s.close_source_editor_btn
+        } else {
+            s.change_source_btn
+        };
 
         let mut mount_smb = false;
         let mut mount_dev_path: Option<String> = None;
         let mut go_to: Option<View> = None;
+        let mut toggle_source_edit = false;
         let mut run_sync_req = false;
         let mut run_preview_req = false;
         let mut run_playlists_req = false;
@@ -1693,7 +1948,6 @@ impl MixtapeApp {
                     ui.set_width(col_w);
                     ui.set_min_height(90.0);
                     ui.horizontal(|ui| {
-                        self.palette.section_heading(ui, s.source_heading);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if self.env_refreshing && self.resolved_source.is_none() {
                                 self.palette.status_badge(
@@ -1708,9 +1962,18 @@ impl MixtapeApp {
                                     self.palette.semantic_ok,
                                 );
                             } else {
-                                self.palette
-                                    .status_badge(ui, s.disconnected, self.palette.semantic_err);
+                                self.palette.status_badge(
+                                    ui,
+                                    s.disconnected,
+                                    self.palette.semantic_err,
+                                );
                             }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    self.palette.section_heading(ui, s.source_heading);
+                                },
+                            );
                         });
                     });
                     ui.add_space(6.0);
@@ -1735,6 +1998,10 @@ impl MixtapeApp {
                             .truncate(),
                         )
                         .on_hover_text(&src_path);
+                        ui.add_space(6.0);
+                        if ui.small_button(edit_src_lbl).clicked() {
+                            toggle_source_edit = true;
+                        }
                     } else if self.env_refreshing {
                         ui.label(
                             RichText::new(s.checking_badge)
@@ -1744,9 +2011,7 @@ impl MixtapeApp {
                     } else {
                         ui.label(
                             RichText::new(
-                                self.source_error
-                                    .as_deref()
-                                    .unwrap_or(s.source_not_mounted),
+                                self.source_error.as_deref().unwrap_or(s.source_not_mounted),
                             )
                             .size(12.0)
                             .color(self.palette.text_secondary),
@@ -1764,6 +2029,9 @@ impl MixtapeApp {
                                 .clicked()
                             {
                                 mount_smb = true;
+                            }
+                            if ui.button(edit_src_lbl).clicked() {
+                                toggle_source_edit = true;
                             }
                             if ui.button(s.edit_profile_btn).clicked() {
                                 go_to = Some(View::Profiles);
@@ -1793,10 +2061,14 @@ impl MixtapeApp {
                                 );
                             } else if let Some(dst) = &self.resolved_dest {
                                 let badge = dst.matched_by_for(lang);
-                                self.palette.status_badge(ui, &badge, self.palette.semantic_ok);
-                            } else {
                                 self.palette
-                                    .status_badge(ui, s.not_detected, self.palette.semantic_err);
+                                    .status_badge(ui, &badge, self.palette.semantic_ok);
+                            } else {
+                                self.palette.status_badge(
+                                    ui,
+                                    s.not_detected,
+                                    self.palette.semantic_err,
+                                );
                             }
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -1837,10 +2109,8 @@ impl MixtapeApp {
                             };
                             let delta_status =
                                 (delta_bytes > 0).then(|| check_space(&sp, delta_bytes));
-                            let primary = i18n::fmt_storage_primary(
-                                lang,
-                                &format_bytes(sp.available_bytes),
-                            );
+                            let primary =
+                                i18n::fmt_storage_primary(lang, &format_bytes(sp.available_bytes));
                             let secondary = i18n::fmt_storage_total(
                                 lang,
                                 &format_bytes(sp.total_bytes),
@@ -1869,13 +2139,9 @@ impl MixtapeApp {
                         );
                     } else {
                         ui.label(
-                            RichText::new(
-                                self.dest_error
-                                    .as_deref()
-                                    .unwrap_or(s.connect_sd_hint),
-                            )
-                            .size(12.0)
-                            .color(self.palette.text_secondary),
+                            RichText::new(self.dest_error.as_deref().unwrap_or(s.connect_sd_hint))
+                                .size(12.0)
+                                .color(self.palette.text_secondary),
                         );
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
@@ -1899,6 +2165,13 @@ impl MixtapeApp {
                     }
                 });
             });
+
+            if self.source_editor.is_some() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+                self.render_source_editor_panel(ui, "sync_source_editor_grid");
+            }
 
             ui.add_space(10.0);
             ui.separator();
@@ -1970,24 +2243,24 @@ impl MixtapeApp {
                     }
 
                     if !has_dest {
-                        ui.with_layout(
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(s.connect_dest_tooltip)
-                                            .size(11.5)
-                                            .color(self.palette.text_muted),
-                                    )
-                                    .wrap(),
-                                );
-                            },
-                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(s.connect_dest_tooltip)
+                                        .size(11.5)
+                                        .color(self.palette.text_muted),
+                                )
+                                .wrap(),
+                            );
+                        });
                     }
                 });
             });
         });
 
+        if toggle_source_edit {
+            self.toggle_source_editor();
+        }
         if mount_smb {
             self.start_mount_smb();
         }
@@ -2017,227 +2290,228 @@ impl MixtapeApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     self.palette.section_heading(ui, s.progress_heading);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(rep) = &self.last_report {
-                        let txt = i18n::fmt_report_summary(
-                            lang,
-                            rep.added_count,
-                            &format_bytes(rep.added_bytes),
-                            rep.updated_count,
-                            &format_bytes(rep.updated_bytes),
-                            rep.deleted_count,
-                            &format_duration(rep.duration_secs),
-                        );
-                        ui.label(
-                            RichText::new(txt)
-                                .size(12.0)
-                                .color(self.palette.text_secondary),
-                        );
-                    } else if self.active_job.is_some() {
-                        let txt = i18n::fmt_live_counts(
-                            lang,
-                            self.live_added,
-                            self.live_updated,
-                            self.live_deleted,
-                        );
-                        ui.label(
-                            RichText::new(txt)
-                                .size(12.0)
-                                .color(self.palette.text_secondary),
-                        );
-                    }
-                });
-            });
-
-            if let Some(err) = &self.last_sync_error {
-                ui.add_space(8.0);
-                self.palette
-                    .banner_frame(self.palette.semantic_err)
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(s.sync_failed_heading)
-                                .strong()
-                                .color(self.palette.semantic_err),
-                        );
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(err)
-                                    .size(12.0)
-                                    .color(self.palette.text_primary),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button(s.dismiss_btn).clicked() {
-                                        dismiss_err = true;
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            self.active_job.is_none(),
-                                            egui::Button::new(s.retry_btn),
-                                        )
-                                        .clicked()
-                                    {
-                                        retry_sync = true;
-                                    }
-                                },
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(rep) = &self.last_report {
+                            let txt = i18n::fmt_report_summary(
+                                lang,
+                                rep.added_count,
+                                &format_bytes(rep.added_bytes),
+                                rep.updated_count,
+                                &format_bytes(rep.updated_bytes),
+                                rep.deleted_count,
+                                &format_duration(rep.duration_secs),
                             );
-                        });
+                            ui.label(
+                                RichText::new(txt)
+                                    .size(12.0)
+                                    .color(self.palette.text_secondary),
+                            );
+                        } else if self.active_job.is_some() {
+                            let txt = i18n::fmt_live_counts(
+                                lang,
+                                self.live_added,
+                                self.live_updated,
+                                self.live_deleted,
+                            );
+                            ui.label(
+                                RichText::new(txt)
+                                    .size(12.0)
+                                    .color(self.palette.text_secondary),
+                            );
+                        }
                     });
-            }
+                });
 
-            ui.add_space(8.0);
+                if let Some(err) = &self.last_sync_error {
+                    ui.add_space(8.0);
+                    self.palette
+                        .banner_frame(self.palette.semantic_err)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(s.sync_failed_heading)
+                                    .strong()
+                                    .color(self.palette.semantic_err),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(err)
+                                        .size(12.0)
+                                        .color(self.palette.text_primary),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button(s.dismiss_btn).clicked() {
+                                            dismiss_err = true;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                self.active_job.is_none(),
+                                                egui::Button::new(s.retry_btn),
+                                            )
+                                            .clicked()
+                                        {
+                                            retry_sync = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                }
 
-            let expected_bytes = self.current_expected_bytes();
-            let eff_pct = self.progress.effective_percent(expected_bytes);
-            let has_progress = !self.progress.speed.is_empty()
-                || self.progress.remaining_checks.is_some()
-                || self.progress.bytes_transferred > 0;
+                ui.add_space(8.0);
 
-            let (frac, state_color, left_text, right_text) = if let Some(job) = self.active_job {
-                if matches!(job, ActiveJob::Sync | ActiveJob::Preview) {
-                    if has_progress {
-                        let detail = i18n::fmt_progress_bar(
-                            lang,
-                            eff_pct,
-                            &format_bytes(self.progress.bytes_transferred),
-                            if self.progress.speed.is_empty() {
-                                "0B/s"
-                            } else {
-                                &self.progress.speed
-                            },
-                            if self.progress.eta.is_empty() {
-                                "--:--"
-                            } else {
-                                &self.progress.eta
-                            },
-                            self.progress.checked_files(),
-                        );
-                        (
-                            Some((eff_pct / 100.0).clamp(0.0, 1.0)),
-                            self.palette.accent_fill,
-                            job.label(lang).to_string(),
-                            Some(detail),
-                        )
+                let expected_bytes = self.current_expected_bytes();
+                let eff_pct = self.progress.effective_percent(expected_bytes);
+                let has_progress = !self.progress.speed.is_empty()
+                    || self.progress.remaining_checks.is_some()
+                    || self.progress.bytes_transferred > 0;
+
+                let (frac, state_color, left_text, right_text) = if let Some(job) = self.active_job
+                {
+                    if matches!(job, ActiveJob::Sync | ActiveJob::Preview) {
+                        if has_progress {
+                            let detail = i18n::fmt_progress_bar(
+                                lang,
+                                eff_pct,
+                                &format_bytes(self.progress.bytes_transferred),
+                                if self.progress.speed.is_empty() {
+                                    "0B/s"
+                                } else {
+                                    &self.progress.speed
+                                },
+                                if self.progress.eta.is_empty() {
+                                    "--:--"
+                                } else {
+                                    &self.progress.eta
+                                },
+                                self.progress.checked_files(),
+                            );
+                            (
+                                Some((eff_pct / 100.0).clamp(0.0, 1.0)),
+                                self.palette.accent_fill,
+                                job.label(lang).to_string(),
+                                Some(detail),
+                            )
+                        } else {
+                            (
+                                None,
+                                self.palette.accent_fill,
+                                s.scanning_files.to_string(),
+                                None,
+                            )
+                        }
                     } else {
                         (
                             None,
                             self.palette.accent_fill,
-                            s.scanning_files.to_string(),
+                            job.label(lang).to_string(),
+                            None,
+                        )
+                    }
+                } else if self.last_sync_error.is_some() {
+                    (
+                        Some(self.last_progress_frac),
+                        self.palette.semantic_err,
+                        s.sync_failed_heading.to_string(),
+                        None,
+                    )
+                } else if let Some(rep) = &self.last_report {
+                    if rep.cancelled {
+                        let pct = (self.last_progress_frac * 100.0).clamp(0.0, 100.0);
+                        (
+                            Some(self.last_progress_frac),
+                            self.palette.semantic_warn,
+                            i18n::fmt_cancelled_at(lang, pct),
+                            None,
+                        )
+                    } else if rep.dry_run {
+                        (
+                            Some(1.0),
+                            self.palette.semantic_info,
+                            s.preview_finished.to_string(),
+                            None,
+                        )
+                    } else {
+                        (
+                            Some(1.0),
+                            self.palette.semantic_ok,
+                            s.sync_finished.to_string(),
                             None,
                         )
                     }
                 } else {
                     (
-                        None,
-                        self.palette.accent_fill,
-                        job.label(lang).to_string(),
+                        Some(0.0),
+                        self.palette.border_active,
+                        s.waiting.to_string(),
                         None,
                     )
+                };
+
+                self.palette.progress_meter(
+                    ui,
+                    frac,
+                    state_color,
+                    &left_text,
+                    right_text.as_deref(),
+                );
+
+                if let Some(file) = &self.progress.current_file
+                    && self.active_job.is_some()
+                {
+                    ui.add_space(4.0);
+                    let line = i18n::fmt_current_file(lang, file);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&line)
+                                .monospace()
+                                .size(11.5)
+                                .color(self.palette.text_muted),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(file);
                 }
-            } else if self.last_sync_error.is_some() {
-                (
-                    Some(self.last_progress_frac),
-                    self.palette.semantic_err,
-                    s.sync_failed_heading.to_string(),
-                    None,
-                )
-            } else if let Some(rep) = &self.last_report {
-                if rep.cancelled {
-                    let pct = (self.last_progress_frac * 100.0).clamp(0.0, 100.0);
-                    (
-                        Some(self.last_progress_frac),
-                        self.palette.semantic_warn,
-                        i18n::fmt_cancelled_at(lang, pct),
-                        None,
-                    )
-                } else if rep.dry_run {
-                    (
-                        Some(1.0),
-                        self.palette.semantic_info,
-                        s.preview_finished.to_string(),
-                        None,
-                    )
-                } else {
-                    (
-                        Some(1.0),
-                        self.palette.semantic_ok,
-                        s.sync_finished.to_string(),
-                        None,
-                    )
-                }
-            } else {
-                (
-                    Some(0.0),
-                    self.palette.border_active,
-                    s.waiting.to_string(),
-                    None,
-                )
-            };
 
-            self.palette.progress_meter(
-                ui,
-                frac,
-                state_color,
-                &left_text,
-                right_text.as_deref(),
-            );
-
-            if let Some(file) = &self.progress.current_file
-                && self.active_job.is_some()
-            {
-                ui.add_space(4.0);
-                let line = i18n::fmt_current_file(lang, file);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&line)
-                            .monospace()
-                            .size(11.5)
-                            .color(self.palette.text_muted),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(file);
-            }
-
-            if let Some(rep) = self.matching_dry_run_report()
-                && let Some(sp) = self.resolved_dest.as_ref().and_then(|d| d.space)
-            {
-                ui.add_space(8.0);
-                match check_space(&sp, rep.pending_transfer_bytes()) {
-                    SpaceStatus::Ok => {
-                        self.palette.status_badge(
-                            ui,
-                            &i18n::fmt_space_ok(
-                                lang,
-                                &format_bytes(rep.pending_transfer_bytes()),
-                                &format_bytes(sp.available_bytes),
-                            ),
-                            self.palette.semantic_ok,
-                        );
-                    }
-                    SpaceStatus::LowSpace { margin_bytes } => {
-                        self.palette.status_badge(
-                            ui,
-                            &i18n::fmt_space_low(lang, &format_bytes(margin_bytes)),
-                            self.palette.semantic_warn,
-                        );
-                    }
-                    SpaceStatus::Insufficient { deficit_bytes } => {
-                        self.palette.status_badge(
-                            ui,
-                            &i18n::fmt_space_insufficient(lang, &format_bytes(deficit_bytes)),
-                            self.palette.semantic_err,
-                        );
+                if let Some(rep) = self.matching_dry_run_report()
+                    && let Some(sp) = self.resolved_dest.as_ref().and_then(|d| d.space)
+                {
+                    ui.add_space(8.0);
+                    match check_space(&sp, rep.pending_transfer_bytes()) {
+                        SpaceStatus::Ok => {
+                            self.palette.status_badge(
+                                ui,
+                                &i18n::fmt_space_ok(
+                                    lang,
+                                    &format_bytes(rep.pending_transfer_bytes()),
+                                    &format_bytes(sp.available_bytes),
+                                ),
+                                self.palette.semantic_ok,
+                            );
+                        }
+                        SpaceStatus::LowSpace { margin_bytes } => {
+                            self.palette.status_badge(
+                                ui,
+                                &i18n::fmt_space_low(lang, &format_bytes(margin_bytes)),
+                                self.palette.semantic_warn,
+                            );
+                        }
+                        SpaceStatus::Insufficient { deficit_bytes } => {
+                            self.palette.status_badge(
+                                ui,
+                                &i18n::fmt_space_insufficient(lang, &format_bytes(deficit_bytes)),
+                                self.palette.semantic_err,
+                            );
+                        }
                     }
                 }
-            }
-        });
+            });
 
         if dismiss_err {
             self.last_sync_error = None;
@@ -2453,9 +2727,7 @@ impl MixtapeApp {
 
             if devs.is_empty() {
                 if self.devices_error.is_none() {
-                    ui.label(
-                        RichText::new(s.no_removable_devices).color(self.palette.text_muted),
-                    );
+                    ui.label(RichText::new(s.no_removable_devices).color(self.palette.text_muted));
                 }
             } else {
                 for (idx, dev) in devs.iter().enumerate() {
@@ -2555,8 +2827,23 @@ impl MixtapeApp {
 
         ui.add_space(12.0);
 
+        let mut toggle_source_edit = false;
         self.palette.surface_frame().show(ui, |ui| {
-            self.palette.section_heading(ui, s.smb_heading);
+            let edit_src_lbl = if self.source_editor.is_some() {
+                s.close_source_editor_btn
+            } else {
+                s.change_source_btn
+            };
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(edit_src_lbl).clicked() {
+                        toggle_source_edit = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        self.palette.section_heading(ui, s.smb_heading);
+                    });
+                });
+            });
             ui.add_space(6.0);
             match self.current_profile().map(|p| &p.source).cloned() {
                 Some(SourceConfig::Smb { server, share, .. }) => {
@@ -2591,8 +2878,17 @@ impl MixtapeApp {
                 }
                 None => {}
             }
+            if self.source_editor.is_some() {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+                self.render_source_editor_panel(ui, "devices_source_editor_grid");
+            }
         });
 
+        if toggle_source_edit {
+            self.toggle_source_editor();
+        }
         if retry_detect {
             self.refresh_environment();
         }
@@ -2736,10 +3032,8 @@ impl MixtapeApp {
                                         .color(self.palette.text_primary),
                                 );
                                 let bar_w = (ui.available_width() * 0.26).clamp(54.0, 110.0);
-                                let (rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(bar_w, 8.0),
-                                    Sense::hover(),
-                                );
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(bar_w, 8.0), Sense::hover());
                                 ui.painter().rect_filled(
                                     rect,
                                     CornerRadius::same(4),
@@ -2748,10 +3042,7 @@ impl MixtapeApp {
                                 let fw = rect.width() * frac;
                                 if fw > 0.5 {
                                     ui.painter().rect_filled(
-                                        Rect::from_min_size(
-                                            rect.min,
-                                            Vec2::new(fw, rect.height()),
-                                        ),
+                                        Rect::from_min_size(rect.min, Vec2::new(fw, rect.height())),
                                         CornerRadius::same(4),
                                         self.palette.accent_fill,
                                     );
@@ -2885,11 +3176,8 @@ impl MixtapeApp {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if is_active {
-                            self.palette.status_badge(
-                                ui,
-                                s.active_badge,
-                                self.palette.accent_text,
-                            );
+                            self.palette
+                                .status_badge(ui, s.active_badge, self.palette.accent_text);
                         } else if ui.small_button(s.activate_btn).clicked() {
                             activate_key = Some(key.clone());
                         }
@@ -2911,7 +3199,8 @@ impl MixtapeApp {
             ui.separator();
             ui.add_space(6.0);
 
-            self.palette.subsection_heading(ui, s.create_duplicate_heading);
+            self.palette
+                .subsection_heading(ui, s.create_duplicate_heading);
             ui.add_space(4.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_profile_name)
@@ -2999,13 +3288,6 @@ impl MixtapeApp {
         let dirty = self.is_draft_dirty();
         let mut save_req = false;
 
-        fn labeled_text_row(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32) {
-            let lbl = ui.label(label);
-            ui.add(egui::TextEdit::singleline(value).desired_width(width))
-                .labelled_by(lbl.id);
-            ui.end_row();
-        }
-
         self.palette.surface_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3039,7 +3321,13 @@ impl MixtapeApp {
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    labeled_text_row(ui, s.description_label, &mut self.draft.description, field_w);
+                    labeled_text_row(
+                        ui,
+                        s.description_label,
+                        &mut self.draft.description,
+                        field_w,
+                        None,
+                    );
                 });
 
             ui.add_space(6.0);
@@ -3057,9 +3345,27 @@ impl MixtapeApp {
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
                     if self.draft.source_is_smb {
-                        labeled_text_row(ui, s.server_label, &mut self.draft.smb_server, field_w);
-                        labeled_text_row(ui, s.share_label, &mut self.draft.smb_share, field_w);
-                        labeled_text_row(ui, s.subpath_label, &mut self.draft.smb_subpath, field_w);
+                        labeled_text_row(
+                            ui,
+                            s.server_label,
+                            &mut self.draft.smb_server,
+                            field_w,
+                            Some(s.server_hint),
+                        );
+                        labeled_text_row(
+                            ui,
+                            s.share_label,
+                            &mut self.draft.smb_share,
+                            field_w,
+                            Some(s.share_hint),
+                        );
+                        labeled_text_row(
+                            ui,
+                            s.subpath_label,
+                            &mut self.draft.smb_subpath,
+                            field_w,
+                            Some(s.subpath_hint),
+                        );
 
                         ui.label("");
                         ui.checkbox(&mut self.draft.smb_auto_mount, s.auto_mount_chk);
@@ -3070,6 +3376,7 @@ impl MixtapeApp {
                             s.source_path_label,
                             &mut self.draft.local_source_path,
                             field_w,
+                            Some(s.local_path_hint),
                         );
                     }
                 });
@@ -3089,14 +3396,27 @@ impl MixtapeApp {
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
                     if self.draft.dest_is_device {
-                        labeled_text_row(ui, "UUID:", &mut self.draft.dest_uuid, field_w);
-                        labeled_text_row(ui, s.label_field, &mut self.draft.dest_label, field_w);
-                        labeled_text_row(ui, s.subpath_label, &mut self.draft.dest_subpath, field_w);
+                        labeled_text_row(ui, "UUID:", &mut self.draft.dest_uuid, field_w, None);
+                        labeled_text_row(
+                            ui,
+                            s.label_field,
+                            &mut self.draft.dest_label,
+                            field_w,
+                            None,
+                        );
+                        labeled_text_row(
+                            ui,
+                            s.subpath_label,
+                            &mut self.draft.dest_subpath,
+                            field_w,
+                            None,
+                        );
                         labeled_text_row(
                             ui,
                             s.fallback_field,
                             &mut self.draft.dest_fallback_path,
                             field_w,
+                            None,
                         );
                     } else {
                         labeled_text_row(
@@ -3104,6 +3424,7 @@ impl MixtapeApp {
                             s.dest_path_label,
                             &mut self.draft.dest_direct_path,
                             field_w,
+                            None,
                         );
                     }
                 });
@@ -3136,7 +3457,13 @@ impl MixtapeApp {
                     });
                     ui.end_row();
 
-                    labeled_text_row(ui, s.excludes_label, &mut self.draft.sync_excludes, field_w);
+                    labeled_text_row(
+                        ui,
+                        s.excludes_label,
+                        &mut self.draft.sync_excludes,
+                        field_w,
+                        None,
+                    );
                 });
 
             ui.add_space(6.0);
@@ -3164,19 +3491,33 @@ impl MixtapeApp {
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    labeled_text_row(ui, s.folder_label, &mut self.draft.pl_directory, field_w);
+                    labeled_text_row(
+                        ui,
+                        s.folder_label,
+                        &mut self.draft.pl_directory,
+                        field_w,
+                        None,
+                    );
                     labeled_text_row(
                         ui,
                         s.prefix_label,
                         &mut self.draft.pl_relative_prefix,
                         field_w,
+                        None,
                     );
-                    labeled_text_row(ui, s.global_name_label, &mut self.draft.pl_all_name, field_w);
+                    labeled_text_row(
+                        ui,
+                        s.global_name_label,
+                        &mut self.draft.pl_all_name,
+                        field_w,
+                        None,
+                    );
                     labeled_text_row(
                         ui,
                         s.extensions_label,
                         &mut self.draft.pl_extensions,
                         field_w,
+                        None,
                     );
                 });
         });
@@ -3190,121 +3531,136 @@ impl MixtapeApp {
         let lang = self.lang;
         let s = i18n::strings(lang);
 
-        // 1. Idioma (directamente sobre el lienzo)
-        ui.horizontal(|ui| {
-            self.palette.section_heading(ui, s.lang_heading);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.config.ui.language == LanguageMode::System {
-                    self.palette.status_badge(
-                        ui,
-                        &i18n::fmt_detected(lang, self.system_language.native_name()),
-                        self.palette.semantic_info,
-                    );
-                }
+        // 1. Idioma y tema con ComboBox nativos compactos
+        let mut next_lang: Option<LanguageMode> = None;
+        let mut next_theme: Option<ThemeMode> = None;
+        let mut detect_theme_now = false;
+
+        let current_lang_label = match self.config.ui.language {
+            LanguageMode::System => s.lang_system_title,
+            LanguageMode::Es => s.lang_es_title,
+            LanguageMode::En => s.lang_en_title,
+        };
+        let current_theme_label = match self.config.ui.theme {
+            ThemeMode::System => s.theme_system_title,
+            ThemeMode::Light => s.theme_light_title,
+            ThemeMode::Dark => s.theme_dark_title,
+        };
+
+        egui::Grid::new("settings_general_grid")
+            .num_columns(2)
+            .spacing([16.0, 14.0])
+            .show(ui, |ui| {
+                let lang_lbl = self.palette.section_heading(ui, s.lang_heading);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let mut chosen = self.config.ui.language;
+                        let combo = egui::ComboBox::from_id_salt("settings_language_combo")
+                            .width(220.0)
+                            .selected_text(current_lang_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    LanguageMode::System,
+                                    s.lang_system_title,
+                                );
+                                ui.selectable_value(&mut chosen, LanguageMode::Es, s.lang_es_title);
+                                ui.selectable_value(&mut chosen, LanguageMode::En, s.lang_en_title);
+                            });
+                        combo.response.labelled_by(lang_lbl.id);
+                        if chosen != self.config.ui.language {
+                            next_lang = Some(chosen);
+                        }
+
+                        if self.config.ui.language == LanguageMode::System {
+                            self.palette.status_badge(
+                                ui,
+                                &i18n::fmt_detected(lang, self.system_language.native_name()),
+                                self.palette.semantic_info,
+                            );
+                        }
+                    });
+                    if self.config.ui.language == LanguageMode::System {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(s.lang_system_desc)
+                                .size(11.5)
+                                .color(self.palette.text_muted),
+                        );
+                    }
+                });
+                ui.end_row();
+
+                let theme_lbl = self.palette.section_heading(ui, s.theme_heading);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let mut chosen = self.config.ui.theme;
+                        let combo = egui::ComboBox::from_id_salt("settings_theme_combo")
+                            .width(220.0)
+                            .selected_text(current_theme_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    ThemeMode::System,
+                                    s.theme_system_title,
+                                );
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    ThemeMode::Light,
+                                    s.theme_light_title,
+                                );
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    ThemeMode::Dark,
+                                    s.theme_dark_title,
+                                );
+                            });
+                        combo.response.labelled_by(theme_lbl.id);
+                        if chosen != self.config.ui.theme {
+                            next_theme = Some(chosen);
+                        }
+
+                        if self.config.ui.theme == ThemeMode::System {
+                            self.palette.status_badge(
+                                ui,
+                                &i18n::fmt_detected(lang, self.system_theme.label_for(lang)),
+                                self.palette.semantic_info,
+                            );
+                            if ui.button(s.detect_now_btn).clicked() {
+                                detect_theme_now = true;
+                            }
+                        }
+                    });
+                    if self.config.ui.theme == ThemeMode::System {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(s.theme_system_desc)
+                                .size(11.5)
+                                .color(self.palette.text_muted),
+                        );
+                    }
+                });
+                ui.end_row();
             });
-        });
-        ui.add_space(8.0);
 
-        let lang_modes = [
-            (LanguageMode::System, s.lang_system_title),
-            (LanguageMode::Es, s.lang_es_title),
-            (LanguageMode::En, s.lang_en_title),
-        ];
-        let mut selected_lang: Option<LanguageMode> = None;
-        ui.columns(3, |cols| {
-            for (idx, (mode, title)) in lang_modes.into_iter().enumerate() {
-                let active = self.config.ui.language == mode;
-                if option_card(
-                    &mut cols[idx],
-                    ("lang_opt", idx),
-                    title,
-                    active,
-                    &self.palette,
-                )
-                .clicked()
-                    && !active
-                {
-                    selected_lang = Some(mode);
-                }
-            }
-        });
-        if self.config.ui.language == LanguageMode::System {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(s.lang_system_desc)
-                    .size(11.5)
-                    .color(self.palette.text_muted),
-            );
-        }
-
-        if let Some(mode) = selected_lang {
+        let mut save_ui = false;
+        if let Some(mode) = next_lang {
             self.config.ui.language = mode;
             self.recompute_language();
-            self.save_ui_config();
+            save_ui = true;
         }
-
-        ui.add_space(16.0);
-        ui.separator();
-        ui.add_space(12.0);
-
-        // 2. Tema
-        let lang = self.lang;
-        let s = i18n::strings(lang);
-        ui.horizontal(|ui| {
-            self.palette.section_heading(ui, s.theme_heading);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.config.ui.theme == ThemeMode::System {
-                    if ui.button(s.detect_now_btn).clicked() {
-                        self.spawn_system_theme_check();
-                    }
-                    self.palette.status_badge(
-                        ui,
-                        &i18n::fmt_detected(lang, self.system_theme.label_for(lang)),
-                        self.palette.semantic_info,
-                    );
-                }
-            });
-        });
-        ui.add_space(8.0);
-
-        let modes = [
-            (ThemeMode::System, s.theme_system_title),
-            (ThemeMode::Light, s.theme_light_title),
-            (ThemeMode::Dark, s.theme_dark_title),
-        ];
-        let mut selected_mode: Option<ThemeMode> = None;
-        ui.columns(3, |cols| {
-            for (idx, (mode, title)) in modes.into_iter().enumerate() {
-                let active = self.config.ui.theme == mode;
-                if option_card(
-                    &mut cols[idx],
-                    ("theme_opt", idx),
-                    title,
-                    active,
-                    &self.palette,
-                )
-                .clicked()
-                    && !active
-                {
-                    selected_mode = Some(mode);
-                }
-            }
-        });
-        if self.config.ui.theme == ThemeMode::System {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(s.theme_system_desc)
-                    .size(11.5)
-                    .color(self.palette.text_muted),
-            );
-        }
-
-        if let Some(mode) = selected_mode {
+        if let Some(mode) = next_theme {
             self.config.ui.theme = mode;
             if mode == ThemeMode::System {
-                self.spawn_system_theme_check();
+                detect_theme_now = true;
             }
             self.rebuild_palette();
+            save_ui = true;
+        }
+        if detect_theme_now {
+            self.spawn_system_theme_check();
+        }
+        if save_ui {
             self.save_ui_config();
         }
 
@@ -3312,7 +3668,9 @@ impl MixtapeApp {
         ui.separator();
         ui.add_space(12.0);
 
-        // 3. Color de acento
+        // 2. Color de acento
+        let lang = self.lang;
+        let s = i18n::strings(lang);
         self.palette.section_heading(ui, s.accent_heading);
         ui.add_space(8.0);
 
@@ -3387,7 +3745,7 @@ impl MixtapeApp {
         ui.separator();
         ui.add_space(10.0);
 
-        // 4. Información de archivo config.toml y atajos de escritorio
+        // 3. Información de archivo config.toml y atajos de escritorio
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(s.config_file_label)
@@ -3443,7 +3801,8 @@ impl MixtapeApp {
                         delete_mode,
                         deficit_bytes,
                     } => {
-                        self.palette.section_heading(ui, s.confirm_sync_delete_title);
+                        self.palette
+                            .section_heading(ui, s.confirm_sync_delete_title);
                         ui.add_space(8.0);
                         let body = match deficit_bytes {
                             Some(def) => i18n::fmt_confirm_sync_space(
@@ -3587,6 +3946,7 @@ impl MixtapeApp {
 
 enum ShortcutAction {
     CancelJob,
+    CloseSourceEditor,
     Refresh,
     SaveProfile,
     SwitchView(View),
@@ -3601,42 +3961,79 @@ fn rebuild_filtered_indices_for(changes: &[FileChange], filter: ChangeFilter) ->
         .collect()
 }
 
-impl eframe::App for MixtapeApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_events();
-        self.handle_shortcuts(ctx);
-
-        if self.config.ui.theme == ThemeMode::System {
-            let sys = ctx.system_theme();
-            if sys != self.last_ctx_system_theme {
-                self.last_ctx_system_theme = sys;
-                if let Some(t) = sys {
-                    self.system_theme = match t {
-                        egui::Theme::Light => ResolvedTheme::Light,
-                        egui::Theme::Dark => ResolvedTheme::Dark,
-                    };
-                    self.rebuild_palette();
-                }
-                self.spawn_system_theme_check();
-            }
-        }
-
-        if self.palette_dirty {
-            apply_palette(ctx, &self.palette);
-            self.palette_dirty = false;
-        }
-
-        if self.active_job.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        } else if let Some((_, _, at)) = &self.toast {
-            let elapsed = at.elapsed();
-            if elapsed < Duration::from_secs(8) {
-                ctx.request_repaint_after(Duration::from_secs(8) - elapsed);
-            }
+impl MixtapeApp {
+    #[cfg(test)]
+    fn new_for_test(ctx: egui::Context, config_path: PathBuf) -> Self {
+        let config = MixtapeConfig::default();
+        let active_name = config.active_profile.clone();
+        let (k, p) = config
+            .get_profile(Some(&active_name))
+            .expect("default active profile exists");
+        let (make_playlists, delete_mode, draft) = (
+            p.playlists.enabled,
+            p.sync.delete,
+            ProfileDraft::from_profile(k, p),
+        );
+        let accent_rgb = config.ui.accent_rgb();
+        let palette = Palette::for_theme(ResolvedTheme::Dark, accent_rgb);
+        apply_palette(&ctx, &palette);
+        let (tx, rx) = mpsc::channel();
+        Self {
+            ctx,
+            view: View::Sync,
+            cli_lang_override: None,
+            config,
+            config_path,
+            config_load_error: None,
+            config_write_locked: false,
+            active_profile_name: active_name.clone(),
+            make_playlists,
+            delete_mode,
+            env_refreshing: false,
+            resolved_source: None,
+            source_error: None,
+            resolved_dest: None,
+            dest_error: None,
+            unmounted_dest_dev_path: None,
+            devices: Vec::new(),
+            devices_error: None,
+            show_all_devices: false,
+            active_job: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            progress: SyncProgress::default(),
+            last_progress_frac: 0.0,
+            changes: Vec::new(),
+            filtered_indices: Vec::new(),
+            live_added: 0,
+            live_updated: 0,
+            live_deleted: 0,
+            change_filter: ChangeFilter::All,
+            last_report: None,
+            last_sync_error: None,
+            last_playlist_report: None,
+            last_preview_bytes: None,
+            library_stats: None,
+            source_editor: None,
+            editing_profile_key: active_name,
+            draft,
+            new_profile_name: String::new(),
+            pending_confirm: None,
+            toast: None,
+            last_ctx_system_theme: None,
+            system_theme: ResolvedTheme::Dark,
+            system_language: Language::En,
+            lang: Language::En,
+            palette,
+            accent_rgb,
+            palette_dirty: false,
+            accent_save_pending: false,
+            system_theme_inflight: false,
+            tx,
+            rx,
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn render_ui(&mut self, ui: &mut egui::Ui) {
         let sidebar_resp = egui::Panel::left("sidebar")
             .exact_size(200.0)
             .resizable(false)
@@ -3700,12 +4097,55 @@ impl eframe::App for MixtapeApp {
     }
 }
 
+impl eframe::App for MixtapeApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events();
+        self.handle_shortcuts(ctx);
+
+        if self.config.ui.theme == ThemeMode::System {
+            let sys = ctx.system_theme();
+            if sys != self.last_ctx_system_theme {
+                self.last_ctx_system_theme = sys;
+                if let Some(t) = sys {
+                    self.system_theme = match t {
+                        egui::Theme::Light => ResolvedTheme::Light,
+                        egui::Theme::Dark => ResolvedTheme::Dark,
+                    };
+                    self.rebuild_palette();
+                }
+                self.spawn_system_theme_check();
+            }
+        }
+
+        if self.palette_dirty {
+            apply_palette(ctx, &self.palette);
+            self.palette_dirty = false;
+        }
+
+        if self.active_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if let Some((_, _, at)) = &self.toast {
+            let elapsed = at.elapsed();
+            if elapsed < Duration::from_secs(8) {
+                ctx.request_repaint_after(Duration::from_secs(8) - elapsed);
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_ui(ui);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title("Mixtape")
         .with_inner_size([1160.0, 740.0])
         .with_min_inner_size([920.0, 580.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(WINDOW_ICON_PNG) {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -3770,5 +4210,195 @@ mod tests {
         assert!(ActiveJob::ScanLibrary.is_cancellable());
         assert!(!ActiveJob::Playlists.is_cancellable());
         assert!(!ActiveJob::Mount.is_cancellable());
+    }
+
+    #[test]
+    fn source_editor_validates_applies_and_preserves_other_draft_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("mixtape-gui-src-edit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let ctx = egui::Context::default();
+        let mut app = MixtapeApp::new_for_test(ctx, cfg_path.clone());
+        app.draft.description = "Custom unsaved description".to_string();
+
+        app.toggle_source_editor();
+        assert!(app.source_editor.is_some());
+
+        // Invalid SMB server stays open and surfaces error toast
+        app.source_editor.as_mut().unwrap().server.clear();
+        app.apply_source_editor();
+        assert!(app.source_editor.is_some());
+        assert!(app.toast.as_ref().is_some_and(|(_, is_err, _)| *is_err));
+
+        // Invalid local path stays open and surfaces error toast
+        {
+            let ed = app.source_editor.as_mut().unwrap();
+            ed.is_smb = false;
+            ed.local_path = "   ".to_string();
+        }
+        app.apply_source_editor();
+        assert!(app.source_editor.is_some());
+        assert!(app.toast.as_ref().is_some_and(|(_, is_err, _)| *is_err));
+
+        // Valid Local source saves, updates draft source fields only, closes editor
+        {
+            let ed = app.source_editor.as_mut().unwrap();
+            ed.is_smb = false;
+            ed.local_path = " /tmp/music_library ".to_string();
+        }
+        app.apply_source_editor();
+        assert!(app.source_editor.is_none());
+        assert_eq!(app.draft.description, "Custom unsaved description");
+        assert!(!app.draft.source_is_smb);
+        assert_eq!(app.draft.local_source_path, "/tmp/music_library");
+
+        let (reloaded, _, _) = MixtapeConfig::load_or_default(Some(&cfg_path)).unwrap();
+        let (_, prof) = reloaded.get_profile(None).unwrap();
+        assert_eq!(
+            prof.source,
+            SourceConfig::Local {
+                path: PathBuf::from("/tmp/music_library"),
+            }
+        );
+
+        // Switch Local -> SMB persists and keeps draft description intact
+        app.toggle_source_editor();
+        {
+            let ed = app.source_editor.as_mut().unwrap();
+            ed.is_smb = true;
+            ed.server = " 192.168.1.50 ".to_string();
+            ed.share = " lossless ".to_string();
+            ed.subpath = " FLAC ".to_string();
+            ed.auto_mount = false;
+        }
+        app.apply_source_editor();
+        assert!(app.source_editor.is_none());
+        assert_eq!(app.draft.description, "Custom unsaved description");
+        assert!(app.draft.source_is_smb);
+        assert_eq!(app.draft.smb_server, "192.168.1.50");
+        assert_eq!(app.draft.smb_share, "lossless");
+        assert_eq!(app.draft.smb_subpath, "FLAC");
+        assert!(!app.draft.smb_auto_mount);
+
+        let (reloaded, _, _) = MixtapeConfig::load_or_default(Some(&cfg_path)).unwrap();
+        let (_, prof) = reloaded.get_profile(None).unwrap();
+        assert_eq!(
+            prof.source,
+            SourceConfig::Smb {
+                server: "192.168.1.50".to_string(),
+                share: "lossless".to_string(),
+                subpath: "FLAC".to_string(),
+                auto_mount: false,
+            }
+        );
+
+        // Write-locked config blocks edits
+        app.config_write_locked = true;
+        app.toggle_source_editor();
+        {
+            let ed = app.source_editor.as_mut().unwrap();
+            ed.is_smb = false;
+            ed.local_path = "/tmp/blocked".to_string();
+        }
+        app.apply_source_editor();
+        assert!(app.source_editor.is_some());
+        assert!(app.toast.as_ref().is_some_and(|(_, is_err, _)| *is_err));
+        assert!(matches!(
+            app.current_profile().unwrap().source,
+            SourceConfig::Smb { .. }
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn headless_layout_renders_all_views_and_settings_is_compact() {
+        let dir =
+            std::env::temp_dir().join(format!("mixtape-gui-layout-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut app = MixtapeApp::new_for_test(ctx.clone(), cfg_path);
+
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 640.0))),
+            ..Default::default()
+        };
+
+        let render_view = |app: &mut MixtapeApp, view: View| {
+            app.view = view;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(raw_input.clone(), |ui| app.render_ui(ui));
+                out.textures_delta.clear();
+            }
+        };
+
+        render_view(&mut app, View::Sync);
+        app.toggle_source_editor();
+        render_view(&mut app, View::Sync);
+        if let Some(ed) = app.source_editor.as_mut() {
+            ed.is_smb = false;
+            ed.local_path = "/tmp/music".to_string();
+        }
+        render_view(&mut app, View::Sync);
+        render_view(&mut app, View::Devices);
+        app.source_editor = None;
+        render_view(&mut app, View::Library);
+        render_view(&mut app, View::Profiles);
+        render_view(&mut app, View::Settings);
+
+        let measure_settings_h = |app: &mut MixtapeApp, height: f32| {
+            let mut h = 0.0_f32;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, height))),
+                ..Default::default()
+            };
+            app.view = View::Settings;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                h = ui
+                                    .vertical(|ui| app.view_settings(ui))
+                                    .response
+                                    .rect
+                                    .height();
+                            });
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            h
+        };
+
+        let settings_h_640 = measure_settings_h(&mut app, 640.0);
+        let settings_h_900 = measure_settings_h(&mut app, 900.0);
+        assert!(
+            settings_h_640 > 40.0 && settings_h_640 < 420.0,
+            "Settings view should stay compact vertically (got {settings_h_640})"
+        );
+        assert!(
+            (settings_h_900 - settings_h_640).abs() < 2.0,
+            "Settings view height should not stretch with viewport height (640 -> {settings_h_640}, 900 -> {settings_h_900})"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_window_icon_decodes_cleanly() {
+        let icon = eframe::icon_data::from_png_bytes(WINDOW_ICON_PNG)
+            .expect("embedded icon.png should decode cleanly");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
 }

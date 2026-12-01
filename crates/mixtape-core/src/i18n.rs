@@ -112,7 +112,10 @@ mod tests {
         assert_eq!(parse_locale_language("es_MX.UTF-8"), Some(Language::Es));
         assert_eq!(parse_locale_language("en_US.UTF-8"), Some(Language::En));
         assert_eq!(parse_locale_language("es-419"), Some(Language::Es));
-        assert_eq!(parse_locale_language("C.UTF-8:es_ES:en"), Some(Language::Es));
+        assert_eq!(
+            parse_locale_language("C.UTF-8:es_ES:en"),
+            Some(Language::Es)
+        );
         assert_eq!(parse_locale_language("fr_FR.UTF-8"), None);
         assert_eq!(parse_locale_language("C"), None);
     }

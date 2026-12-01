@@ -13,14 +13,16 @@ use mixtape_core::config::{
     DestinationConfig, MixtapeConfig, PlaylistFormat, Profile, SourceConfig,
 };
 use mixtape_core::discovery::{
-    ResolvedDestination, ResolvedSource, SpaceStatus, StorageDevice, check_space,
-    discover_devices, mount_block_device, mount_smb_gio, resolve_destination, resolve_source,
+    ResolvedDestination, ResolvedSource, SpaceStatus, StorageDevice, check_space, discover_devices,
+    mount_block_device, mount_smb_gio, resolve_destination, resolve_source,
 };
 use mixtape_core::format::{format_bytes, format_duration};
 use mixtape_core::i18n::{Language, LanguageMode, detect_system_language, resolve_language};
 use mixtape_core::playlist::{PlaylistReport, generate_playlists};
 use mixtape_core::stats::{LibraryStats, scan_library};
-use mixtape_core::sync::{ChangeKind, FileChange, SyncEvent, SyncProgress, SyncReport, SyncRequest, run_sync};
+use mixtape_core::sync::{
+    ChangeKind, FileChange, SyncEvent, SyncProgress, SyncReport, SyncRequest, run_sync,
+};
 use mixtape_core::theme::{
     ResolvedTheme, ThemeMode, detect_system_theme, format_hex_rgb, next_accent_preset,
     resolve_theme_mode,
@@ -161,7 +163,7 @@ impl BusyJob {
 enum WorkerMsg {
     EnvironmentRefreshed {
         source: Result<ResolvedSource, String>,
-        destination: Result<ResolvedDestination, String>,
+        destination: Box<Result<ResolvedDestination, String>>,
         devices: Result<Vec<StorageDevice>, String>,
     },
     SyncEvent(SyncEvent),
@@ -338,14 +340,16 @@ impl App {
             let _ = tx.send(WorkerMsg::SystemThemeDetected(sys_theme));
             let devices_res = discover_devices().map_err(|e| e.to_string());
             let dest_res = match &devices_res {
-                Ok(devs) => resolve_destination(&profile.destination, devs).map_err(|e| e.to_string()),
+                Ok(devs) => {
+                    resolve_destination(&profile.destination, devs).map_err(|e| e.to_string())
+                }
                 Err(_) => resolve_destination(&profile.destination, &[]).map_err(|e| e.to_string()),
             };
             // En refresco pasivo no forzamos montaje automático para no bloquear la UI.
             let src_res = resolve_source(&profile.source, false).map_err(|e| e.to_string());
             let _ = tx.send(WorkerMsg::EnvironmentRefreshed {
                 source: src_res,
-                destination: dest_res,
+                destination: Box::new(dest_res),
                 devices: devices_res,
             });
         });
@@ -483,8 +487,8 @@ impl App {
         let tx = self.tx.clone();
         let dry_run = self.dry_run;
         thread::spawn(move || {
-            let res = generate_playlists(&dst, &profile.playlists, dry_run)
-                .map_err(|e| e.to_string());
+            let res =
+                generate_playlists(&dst, &profile.playlists, dry_run).map_err(|e| e.to_string());
             let _ = tx.send(WorkerMsg::PlaylistsDone(res));
         });
     }
@@ -511,11 +515,14 @@ impl App {
         self.busy = Some(BusyJob::ScanStats);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.cancel_flag);
-        self.set_status(i18n::tui_scanning_path(self.lang, &root.display().to_string()), false);
+        self.set_status(
+            i18n::tui_scanning_path(self.lang, &root.display().to_string()),
+            false,
+        );
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = scan_library(&root, &profile.playlists, Some(&cancel))
-                .map_err(|e| e.to_string());
+            let res =
+                scan_library(&root, &profile.playlists, Some(&cancel)).map_err(|e| e.to_string());
             let _ = tx.send(WorkerMsg::StatsDone(res));
         });
     }
@@ -621,7 +628,7 @@ impl App {
                             self.source_error = Some(e);
                         }
                     }
-                    match destination {
+                    match *destination {
                         Ok(d) => {
                             self.resolved_dest = Some(d);
                             self.dest_error = None;
@@ -765,10 +772,7 @@ impl App {
                             self.set_status(msg, false);
                         }
                         Err(e) => {
-                            self.set_status(
-                                i18n::tui_scan_err(self.lang, &e.to_string()),
-                                true,
-                            );
+                            self.set_status(i18n::tui_scan_err(self.lang, &e.to_string()), true);
                         }
                     }
                 }
@@ -814,7 +818,10 @@ impl App {
             other => other.label_for(self.lang).to_string(),
         };
         if let Err(e) = self.config.save(&self.config_path) {
-            self.set_status(i18n::tui_theme_save_err(self.lang, &label, &e.to_string()), true);
+            self.set_status(
+                i18n::tui_theme_save_err(self.lang, &label, &e.to_string()),
+                true,
+            );
         } else {
             self.config_exists = true;
             self.set_status(i18n::tui_theme_changed(self.lang, &label), false);
@@ -853,7 +860,10 @@ impl App {
             other => other.label(self.lang).to_string(),
         };
         if let Err(e) = self.config.save(&self.config_path) {
-            self.set_status(i18n::tui_lang_save_err(self.lang, &label, &e.to_string()), true);
+            self.set_status(
+                i18n::tui_lang_save_err(self.lang, &label, &e.to_string()),
+                true,
+            );
         } else {
             self.config_exists = true;
             self.set_status(i18n::tui_lang_changed(self.lang, &label), false);
@@ -898,7 +908,10 @@ impl App {
         }
 
         if self.show_help {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')) {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
+            ) {
                 self.show_help = false;
             }
             return;
@@ -1015,7 +1028,8 @@ impl App {
                 self.change_scroll = self.change_scroll.saturating_sub(1);
             }
             KeyCode::PageDown => {
-                self.change_scroll = (self.change_scroll + 10).min(self.changes.len().saturating_sub(1));
+                self.change_scroll =
+                    (self.change_scroll + 10).min(self.changes.len().saturating_sub(1));
             }
             KeyCode::PageUp => {
                 self.change_scroll = self.change_scroll.saturating_sub(10);
@@ -1211,7 +1225,10 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let pal = self.palette;
         let area = frame.area();
-        frame.render_widget(Block::default().style(Style::default().bg(pal.bg).fg(pal.text)), area);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(pal.bg).fg(pal.text)),
+            area,
+        );
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -1256,8 +1273,14 @@ impl App {
             .split(inner);
 
         let brand = Paragraph::new(Line::from(vec![
-            Span::styled(" ◈ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
-            Span::styled("MIXTAPE", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " ◈ ",
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "MIXTAPE",
+                Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(" TUI", Style::default().fg(pal.muted)),
         ]));
         frame.render_widget(brand, cols[0]);
@@ -1324,8 +1347,14 @@ impl App {
         let src_lines = match &self.resolved_source {
             Some(src) => vec![
                 Line::from(vec![
-                    Span::styled(s.src_connected, Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("[{}]", src.method.label_for(lang)), Style::default().fg(pal.sky)),
+                    Span::styled(
+                        s.src_connected,
+                        Style::default().fg(pal.mint).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("[{}]", src.method.label_for(lang)),
+                        Style::default().fg(pal.sky),
+                    ),
                 ]),
                 Line::from(Span::styled(&src.display, Style::default().fg(pal.text))),
                 Line::from(Span::styled(
@@ -1370,11 +1399,17 @@ impl App {
                         ),
                     ])
                 } else {
-                    Line::from(Span::styled(s.dst_unknown_space, Style::default().fg(pal.muted)))
+                    Line::from(Span::styled(
+                        s.dst_unknown_space,
+                        Style::default().fg(pal.muted),
+                    ))
                 };
                 vec![
                     Line::from(vec![
-                        Span::styled(s.dst_ready, Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            s.dst_ready,
+                            Style::default().fg(pal.mint).add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled(format!("[{}]", d.matched_by), Style::default().fg(pal.sky)),
                     ]),
                     Line::from(Span::styled(
@@ -1415,11 +1450,20 @@ impl App {
             Span::raw("  "),
             pill("[x] --delete", self.delete_mode, pal.coral, &pal),
             Span::raw("   "),
-            Span::styled("[s/Enter]", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[s/Enter]",
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(s.action_sync, Style::default().fg(pal.text)),
-            Span::styled("[v]", Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[v]",
+                Style::default().fg(pal.sky).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(s.action_preview, Style::default().fg(pal.text)),
-            Span::styled("[g]", Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[g]",
+                Style::default().fg(pal.mint).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(s.action_playlists, Style::default().fg(pal.text)),
         ]);
         frame.render_widget(
@@ -1470,7 +1514,11 @@ impl App {
         let info_line = if let Some(rep) = &self.last_report {
             let mut spans = vec![
                 Span::styled(
-                    if rep.dry_run { s.tag_dry_run } else { s.tag_done },
+                    if rep.dry_run {
+                        s.tag_dry_run
+                    } else {
+                        s.tag_done
+                    },
                     Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
@@ -1600,7 +1648,10 @@ impl App {
                         ChangeKind::Directory => ("  DIR   ", pal.muted),
                     };
                     ListItem::new(Line::from(vec![
-                        Span::styled(badge, Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            badge,
+                            Style::default().fg(color).add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled(
                             format!(" {:>9}  ", format_bytes(ch.size_bytes)),
                             Style::default().fg(pal.muted),
@@ -1704,7 +1755,10 @@ impl App {
                                 Style::default().fg(pal.text),
                             ),
                         ]),
-                        Line::from(Span::styled(s.smb_mounted_hint, Style::default().fg(pal.muted))),
+                        Line::from(Span::styled(
+                            s.smb_mounted_hint,
+                            Style::default().fg(pal.muted),
+                        )),
                     ]
                 } else {
                     vec![
@@ -1713,7 +1767,10 @@ impl App {
                                 s.smb_disconnected,
                                 Style::default().fg(pal.coral).add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(format!("//{server}/{share}"), Style::default().fg(pal.text)),
+                            Span::styled(
+                                format!("//{server}/{share}"),
+                                Style::default().fg(pal.text),
+                            ),
                         ]),
                         Line::from(Span::styled(
                             s.smb_disconnected_hint,
@@ -1758,19 +1815,34 @@ impl App {
             vec![
                 Line::from(vec![
                     Span::styled(s.stat_target, Style::default().fg(pal.muted)),
-                    Span::styled(target_label, Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        target_label,
+                        Style::default().fg(pal.sky).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(s.stat_path, Style::default().fg(pal.muted)),
                     Span::styled(st.root.display().to_string(), Style::default().fg(pal.text)),
                 ]),
                 Line::from(vec![
                     Span::styled(s.stat_tracks, Style::default().fg(pal.muted)),
-                    Span::styled(st.total_tracks.to_string(), Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        st.total_tracks.to_string(),
+                        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(s.stat_artists, Style::default().fg(pal.muted)),
-                    Span::styled(st.artists_count.to_string(), Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        st.artists_count.to_string(),
+                        Style::default().fg(pal.mint).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(s.stat_albums, Style::default().fg(pal.muted)),
-                    Span::styled(st.albums_count.to_string(), Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        st.albums_count.to_string(),
+                        Style::default().fg(pal.sky).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(s.stat_size, Style::default().fg(pal.muted)),
-                    Span::styled(format_bytes(st.total_bytes), Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        format_bytes(st.total_bytes),
+                        Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(s.stat_playlists, Style::default().fg(pal.muted)),
                     Span::styled(st.playlist_count.to_string(), Style::default().fg(pal.text)),
                 ]),
@@ -1779,9 +1851,15 @@ impl App {
             vec![
                 Line::from(vec![
                     Span::styled(s.stat_current_target, Style::default().fg(pal.muted)),
-                    Span::styled(target_label, Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        target_label,
+                        Style::default().fg(pal.sky).add_modifier(Modifier::BOLD),
+                    ),
                 ]),
-                Line::from(Span::styled(s.stat_empty_hint, Style::default().fg(pal.muted))),
+                Line::from(Span::styled(
+                    s.stat_empty_hint,
+                    Style::default().fg(pal.muted),
+                )),
             ]
         };
         frame.render_widget(
@@ -1801,7 +1879,10 @@ impl App {
                         "░".repeat(24usize.saturating_sub(filled.min(24)))
                     );
                     Line::from(vec![
-                        Span::styled(format!(" {:<6} ", f.extension), Style::default().fg(pal.accent)),
+                        Span::styled(
+                            format!(" {:<6} ", f.extension),
+                            Style::default().fg(pal.accent),
+                        ),
                         Span::styled(bar, Style::default().fg(pal.sky)),
                         Span::styled(
                             format!(
@@ -1817,7 +1898,10 @@ impl App {
                 })
                 .collect()
         } else {
-            vec![Line::from(Span::styled(s.no_data_yet, Style::default().fg(pal.muted)))]
+            vec![Line::from(Span::styled(
+                s.no_data_yet,
+                Style::default().fg(pal.muted),
+            ))]
         };
         frame.render_widget(
             Paragraph::new(format_lines).block(card_block(s.card_audio_formats, &pal)),
@@ -1870,7 +1954,11 @@ impl App {
         let items: Vec<ListItem> = keys
             .iter()
             .map(|k| {
-                let marker = if k == &self.active_profile_name { "★ " } else { "  " };
+                let marker = if k == &self.active_profile_name {
+                    "★ "
+                } else {
+                    "  "
+                };
                 ListItem::new(Line::from(vec![
                     Span::styled(marker, Style::default().fg(pal.accent)),
                     Span::styled(k, Style::default().fg(pal.text)),
@@ -1928,8 +2016,14 @@ impl App {
             vec![
                 Line::from(vec![
                     Span::styled(s.prof_label, Style::default().fg(pal.muted)),
-                    Span::styled(&selected_key, Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!(" — {}", prof.description), Style::default().fg(pal.text)),
+                    Span::styled(
+                        &selected_key,
+                        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" — {}", prof.description),
+                        Style::default().fg(pal.text),
+                    ),
                 ]),
                 Line::from(""),
                 Line::from(vec![
@@ -1972,7 +2066,10 @@ impl App {
                     &prof.playlists.relative_prefix,
                 )),
                 Line::from(""),
-                Line::from(Span::styled(s.prof_keys_hint, Style::default().fg(pal.mint))),
+                Line::from(Span::styled(
+                    s.prof_keys_hint,
+                    Style::default().fg(pal.mint),
+                )),
                 Line::from(Span::styled(
                     i18n::tui_file_line(lang, &self.config_path.display().to_string()),
                     Style::default().fg(pal.muted),
@@ -2005,7 +2102,11 @@ impl App {
             .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(inner);
 
-        let msg_color = if self.status_is_error { pal.coral } else { pal.text };
+        let msg_color = if self.status_is_error {
+            pal.coral
+        } else {
+            pal.text
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
@@ -2042,7 +2143,10 @@ impl App {
         let popup = centered_rect(72, 78, area);
         frame.render_widget(Clear, popup);
         let lines = vec![
-            Line::from(Span::styled(s.help_heading, Style::default().fg(pal.accent).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(
+                s.help_heading,
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            )),
             Line::from(""),
             Line::from(s.help_general),
             Line::from(s.help_tabs),

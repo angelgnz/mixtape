@@ -118,12 +118,7 @@ pub fn format_duration(secs: f64) -> String {
 pub fn sanitize_filename(name: &str) -> String {
     let mut replaced = String::with_capacity(name.len());
     for ch in name.chars() {
-        if ch.is_control()
-            || matches!(
-                ch,
-                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
-            )
-        {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
             replaced.push('_');
         } else {
             replaced.push(ch);
@@ -175,7 +170,10 @@ mod tests {
             "AC_DC_ Live_ _Best_ _2024_"
         );
         assert_eq!(sanitize_filename("...   ..."), "Unknown");
-        assert_eq!(sanitize_filename("  Björk   -   Homogenic. "), "Björk - Homogenic");
+        assert_eq!(
+            sanitize_filename("  Björk   -   Homogenic. "),
+            "Björk - Homogenic"
+        );
     }
 
     #[test]

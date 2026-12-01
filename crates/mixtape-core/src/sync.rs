@@ -652,19 +652,17 @@ mod tests {
         assert_eq!(prog.checked_files(), Some((8, 20)));
 
         // Formato rsync 3.5.2 con sufijo 'B' y línea intermedia sin paréntesis
-        let prog35 = parse_progress2_line(
-            "         82,054B 100%   82.1MB/s    0:00:00 (xfr#7, to-chk=0/8)",
-        )
-        .expect("rsync 3.5.2 progress2");
+        let prog35 =
+            parse_progress2_line("         82,054B 100%   82.1MB/s    0:00:00 (xfr#7, to-chk=0/8)")
+                .expect("rsync 3.5.2 progress2");
         assert_eq!(prog35.bytes_transferred, 82_054);
         assert_eq!(prog35.percent, 100);
         assert_eq!(prog35.files_transferred, 7);
         assert_eq!(prog35.remaining_checks, Some((0, 8)));
 
-        let prog0 = parse_progress2_line(
-            "              0B   0%       0B/s    0:00:00 (xfr#0, to-chk=0/8)",
-        )
-        .expect("rsync 3.5.2 zero line");
+        let prog0 =
+            parse_progress2_line("              0B   0%       0B/s    0:00:00 (xfr#0, to-chk=0/8)")
+                .expect("rsync 3.5.2 zero line");
         assert_eq!(prog0.bytes_transferred, 0);
         assert_eq!(prog0.percent, 0);
 
@@ -764,7 +762,10 @@ mod tests {
         .unwrap();
         assert!(!real_rep.dry_run);
         assert_eq!(real_rep.added_count, 2);
-        assert!(!add_progress.is_empty(), "rsync debe emitir eventos de progreso");
+        assert!(
+            !add_progress.is_empty(),
+            "rsync debe emitir eventos de progreso"
+        );
         assert!(
             add_progress
                 .iter()
@@ -784,7 +785,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(upd_rep.updated_count, 1);
-        assert!(!update_progress.is_empty(), "actualización debe emitir progreso");
+        assert!(
+            !update_progress.is_empty(),
+            "actualización debe emitir progreso"
+        );
         assert!(
             update_progress
                 .iter()

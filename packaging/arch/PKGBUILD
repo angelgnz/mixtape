@@ -1,0 +1,48 @@
+# Maintainer: angelgnz <https://github.com/angelgnz/mixtape>
+pkgname=mixtape
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Music library synchronizer for Micro SD / DAP players with M3U/M3U8 playlist generation (CLI, TUI, and GUI)"
+arch=('x86_64')
+url="https://github.com/angelgnz/mixtape"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libx11' 'wayland' 'libglvnd' 'rsync' 'util-linux')
+makedepends=('cargo')
+optdepends=(
+    'gvfs-smb: SMB network share mounting via gio'
+    'udisks2: Removable partition mounting via udisksctl'
+    'glib2: gio mount integration'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release --workspace
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo test --frozen --workspace
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+
+    install -Dm755 target/release/mixtape "$pkgdir/usr/bin/mixtape"
+    install -Dm755 target/release/mixtape-gui "$pkgdir/usr/bin/mixtape-gui"
+
+    install -Dm644 contrib/mixtape-gui.desktop "$pkgdir/usr/share/applications/mixtape-gui.desktop"
+    install -Dm644 contrib/mixtape.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mixtape.svg"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

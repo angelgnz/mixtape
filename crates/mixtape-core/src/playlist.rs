@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+use crate::Result;
 use crate::config::{PlaylistFormat, PlaylistOptions};
 use crate::format::{natural_cmp, sanitize_filename};
-use crate::Result;
 
 /// Categoría de lista generada.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -276,7 +276,8 @@ mod tests {
         assert_eq!(report.removed_old_count, 1);
         assert!(!root.join("Playlists/old.m3u").exists());
 
-        let acdc_album = fs::read_to_string(root.join("Playlists/AC_DC - Back In Black.m3u8")).unwrap();
+        let acdc_album =
+            fs::read_to_string(root.join("Playlists/AC_DC - Back In Black.m3u8")).unwrap();
         assert_eq!(
             acdc_album,
             "#EXTM3U\n\

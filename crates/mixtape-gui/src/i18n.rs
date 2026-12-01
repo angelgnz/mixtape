@@ -118,6 +118,14 @@ pub struct Strings {
     pub subpath_label: &'static str,
     pub auto_mount_chk: &'static str,
     pub source_path_label: &'static str,
+    pub change_source_btn: &'static str,
+    pub close_source_editor_btn: &'static str,
+    pub apply_source_btn: &'static str,
+    pub source_editor_heading: &'static str,
+    pub server_hint: &'static str,
+    pub share_hint: &'static str,
+    pub subpath_hint: &'static str,
+    pub local_path_hint: &'static str,
     pub device_uuid_label: &'static str,
     pub direct_path_label: &'static str,
     pub label_field: &'static str,
@@ -297,11 +305,19 @@ const ES: Strings = Strings {
     playlists_section: "Listas M3U / M3U8",
     smb_network: "Red SMB",
     local_path: "Ruta local",
-    server_label: "Servidor:",
-    share_label: "Recurso:",
+    server_label: "Servidor / IP:",
+    share_label: "Carpeta / Recurso:",
     subpath_label: "Subcarpeta:",
     auto_mount_chk: "Montar automáticamente si está disponible",
     source_path_label: "Ruta origen:",
+    change_source_btn: "Cambiar origen",
+    close_source_editor_btn: "Cerrar",
+    apply_source_btn: "Guardar origen",
+    source_editor_heading: "Configurar origen del perfil activo",
+    server_hint: "p. ej. 192.168.1.100 o servidor.local",
+    share_hint: "p. ej. music",
+    subpath_hint: "Opcional (p. ej. FLAC)",
+    local_path_hint: "p. ej. /home/usuario/Musica",
     device_uuid_label: "Dispositivo (UUID/Etiqueta)",
     direct_path_label: "Ruta directa",
     label_field: "Etiqueta:",
@@ -478,11 +494,19 @@ const EN: Strings = Strings {
     playlists_section: "M3U / M3U8 Playlists",
     smb_network: "SMB share",
     local_path: "Local path",
-    server_label: "Server:",
-    share_label: "Share:",
+    server_label: "Server / IP:",
+    share_label: "Share / Folder:",
     subpath_label: "Subfolder:",
     auto_mount_chk: "Auto-mount when available",
     source_path_label: "Source path:",
+    change_source_btn: "Change source",
+    close_source_editor_btn: "Close",
+    apply_source_btn: "Save source",
+    source_editor_heading: "Configure active profile source",
+    server_hint: "e.g. 192.168.1.100 or nas.local",
+    share_hint: "e.g. music",
+    subpath_hint: "Optional (e.g. FLAC)",
+    local_path_hint: "e.g. /home/user/Music",
     device_uuid_label: "Device (UUID/Label)",
     direct_path_label: "Direct path",
     label_field: "Label:",
@@ -756,7 +780,9 @@ pub fn fmt_confirm_sync_space(lang: Language, deficit: &str, delete_mode: bool) 
 
 pub fn fmt_confirm_delete_profile(lang: Language, name: &str) -> String {
     match lang {
-        Language::Es => format!("¿Eliminar el perfil '{name}' de config.toml? Esta acción no se puede deshacer."),
+        Language::Es => format!(
+            "¿Eliminar el perfil '{name}' de config.toml? Esta acción no se puede deshacer."
+        ),
         Language::En => format!("Delete profile '{name}' from config.toml? This cannot be undone."),
     }
 }
@@ -824,6 +850,13 @@ pub fn fmt_toast_device_assigned(lang: Language, dev: &str, profile: &str) -> St
     }
 }
 
+pub fn fmt_toast_source_updated(lang: Language, profile: &str) -> String {
+    match lang {
+        Language::Es => format!("Origen actualizado para '{profile}'."),
+        Language::En => format!("Source updated for '{profile}'."),
+    }
+}
+
 pub fn fmt_toast_smb_mounted(lang: Language, server: &str, share: &str) -> String {
     match lang {
         Language::Es => format!("Recurso //{server}/{share} montado."),
@@ -842,9 +875,9 @@ pub fn fmt_toast_preview_done(
         Language::Es => format!(
             "Vista previa: +{added} nuevos, ~{updated} act., -{deleted} borrados ({bytes})."
         ),
-        Language::En => format!(
-            "Preview: +{added} added, ~{updated} updated, -{deleted} deleted ({bytes})."
-        ),
+        Language::En => {
+            format!("Preview: +{added} added, ~{updated} updated, -{deleted} deleted ({bytes}).")
+        }
     }
 }
 

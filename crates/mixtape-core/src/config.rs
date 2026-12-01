@@ -344,7 +344,8 @@ mod tests {
         assert!(cfg.set_active_profile("inexistente").is_err());
 
         cfg.save(&cfg_path).unwrap();
-        let (loaded, loaded_path, existed) = MixtapeConfig::load_or_default(Some(&cfg_path)).unwrap();
+        let (loaded, loaded_path, existed) =
+            MixtapeConfig::load_or_default(Some(&cfg_path)).unwrap();
         assert!(existed);
         assert_eq!(loaded_path, cfg_path);
         assert_eq!(loaded, cfg);
