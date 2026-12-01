@@ -91,6 +91,13 @@ impl AccentPreset {
 /// Paleta curada de acentos disponibles en GUI y TUI.
 pub const ACCENT_PRESETS: &[AccentPreset] = &[
     AccentPreset {
+        id: "oxide",
+        label: "Terracota",
+        label_en: "Oxide",
+        hex: "#C85A32",
+        rgb: [0xC8, 0x5A, 0x32],
+    },
+    AccentPreset {
         id: "amber",
         label: "Ámbar",
         label_en: "Amber",
@@ -141,7 +148,7 @@ pub const ACCENT_PRESETS: &[AccentPreset] = &[
     },
 ];
 
-pub const DEFAULT_ACCENT_HEX: &str = "#E59A3C";
+pub const DEFAULT_ACCENT_HEX: &str = "#C85A32";
 
 /// Preferencias visuales persistidas en `[ui]` dentro de `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,6 +365,8 @@ mod tests {
 
     #[test]
     fn parses_hex_and_preset_accents() {
+        assert_eq!(DEFAULT_ACCENT_HEX, "#C85A32");
+        assert_eq!(resolve_accent_rgb("oxide"), [0xC8, 0x5A, 0x32]);
         assert_eq!(parse_hex_rgb("#E59A3C"), Some([0xE5, 0x9A, 0x3C]));
         assert_eq!(parse_hex_rgb("4a8fe7"), Some([0x4A, 0x8F, 0xE7]));
         assert_eq!(parse_hex_rgb("invalid"), None);

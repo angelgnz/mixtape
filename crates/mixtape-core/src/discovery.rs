@@ -79,6 +79,15 @@ pub enum SpaceStatus {
     Insufficient { deficit_bytes: u64 },
 }
 
+/// Criterio con el que se resolvió el destino configurado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DestinationMatchKind {
+    DirectPath,
+    Uuid(String),
+    Label(String),
+    FallbackPath,
+}
+
 /// Destino resuelto con posible dispositivo y espacio disponible asociados.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedDestination {
@@ -86,6 +95,22 @@ pub struct ResolvedDestination {
     pub device: Option<StorageDevice>,
     pub space: Option<DiskSpace>,
     pub matched_by: String,
+    pub match_kind: DestinationMatchKind,
+}
+
+impl ResolvedDestination {
+    /// Descripción localizada del criterio de coincidencia del destino.
+    pub fn matched_by_for(&self, lang: Language) -> String {
+        match (&self.match_kind, lang) {
+            (DestinationMatchKind::DirectPath, Language::Es) => "Ruta directa".to_string(),
+            (DestinationMatchKind::DirectPath, Language::En) => "Direct path".to_string(),
+            (DestinationMatchKind::Uuid(u), _) => format!("UUID {u}"),
+            (DestinationMatchKind::Label(l), Language::Es) => format!("Etiqueta '{l}'"),
+            (DestinationMatchKind::Label(l), Language::En) => format!("Label '{l}'"),
+            (DestinationMatchKind::FallbackPath, Language::Es) => "Ruta alternativa".to_string(),
+            (DestinationMatchKind::FallbackPath, Language::En) => "Fallback path".to_string(),
+        }
+    }
 }
 
 const SAFETY_MARGIN_BYTES: u64 = 32 * 1024 * 1024;
@@ -561,6 +586,7 @@ pub fn resolve_destination(
                 device: matched_dev,
                 space,
                 matched_by: "Ruta directa".to_string(),
+                match_kind: DestinationMatchKind::DirectPath,
             })
         }
         DestinationConfig::Device {
@@ -577,15 +603,24 @@ pub fn resolve_destination(
                     .iter()
                     .find(|d| d.uuid.as_deref().is_some_and(|du| du.eq_ignore_ascii_case(u)))
             });
-            let (matched, matched_label) = if let Some(dev) = by_uuid {
-                (Some(dev), format!("UUID {}", uuid_clean.unwrap_or_default()))
+            let (matched, matched_label, match_kind) = if let Some(dev) = by_uuid {
+                let u = uuid_clean.unwrap_or_default().to_string();
+                (
+                    Some(dev),
+                    format!("UUID {u}"),
+                    DestinationMatchKind::Uuid(u),
+                )
             } else if let Some(lbl) = label_clean {
                 let dev = devices
                     .iter()
                     .find(|d| d.label.as_deref().is_some_and(|dl| dl.eq_ignore_ascii_case(lbl)));
-                (dev, format!("Etiqueta '{lbl}'"))
+                (
+                    dev,
+                    format!("Etiqueta '{lbl}'"),
+                    DestinationMatchKind::Label(lbl.to_string()),
+                )
             } else {
-                (None, String::new())
+                (None, String::new(), DestinationMatchKind::FallbackPath)
             };
 
             if let Some(dev) = matched {
@@ -619,6 +654,7 @@ pub fn resolve_destination(
                     device: Some(dev.clone()),
                     space,
                     matched_by: matched_label,
+                    match_kind,
                 });
             }
 
@@ -631,14 +667,15 @@ pub fn resolve_destination(
                     device: None,
                     space,
                     matched_by: "Ruta alternativa (fallback)".to_string(),
+                    match_kind: DestinationMatchKind::FallbackPath,
                 });
             }
 
             let desc = uuid_clean
                 .map(|u| format!("UUID {u}"))
-                .or_else(|| label_clean.map(|l| format!("etiqueta '{l}'")))
+                .or_else(|| label_clean.map(|l| format!("'{l}'")))
                 .or_else(|| fallback_path.as_ref().map(|p| p.display().to_string()))
-                .unwrap_or_else(|| "sin identificador".to_string());
+                .unwrap_or_else(|| "-".to_string());
             Err(MixtapeError::DestinationNotFound(desc))
         }
     }
@@ -772,5 +809,20 @@ mod tests {
             check_space(&space, space.available_bytes),
             SpaceStatus::Insufficient { .. }
         ));
+    }
+
+    #[test]
+    fn formats_destination_match_kind_for_es_and_en() {
+        let dir = tempdir().unwrap();
+        let res = resolve_destination(
+            &DestinationConfig::Path {
+                path: dir.path().to_path_buf(),
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(res.match_kind, DestinationMatchKind::DirectPath);
+        assert_eq!(res.matched_by_for(Language::Es), "Ruta directa");
+        assert_eq!(res.matched_by_for(Language::En), "Direct path");
     }
 }

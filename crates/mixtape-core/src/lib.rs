@@ -65,3 +65,80 @@ pub enum MixtapeError {
     #[error("Entrada inválida: {0}")]
     InvalidInput(String),
 }
+
+impl MixtapeError {
+    /// Formatea el error en el idioma indicado (`Es` o `En`).
+    pub fn display_for(&self, lang: i18n::Language) -> String {
+        if lang == i18n::Language::Es {
+            return self.to_string();
+        }
+        match self {
+            MixtapeError::Io(e) => format!("I/O error: {e}"),
+            MixtapeError::ConfigParse(e) => format!("Could not read TOML configuration: {e}"),
+            MixtapeError::ConfigSerialize(e) => {
+                format!("Could not serialize TOML configuration: {e}")
+            }
+            MixtapeError::ProfileNotFound(name) => {
+                format!("Profile '{name}' does not exist in configuration")
+            }
+            MixtapeError::SmbNotMounted { server, share } => {
+                format!("SMB share //{server}/{share} is not mounted")
+            }
+            MixtapeError::SourceNotFound(p) => {
+                format!(
+                    "Source path does not exist or is not a directory: {}",
+                    p.display()
+                )
+            }
+            MixtapeError::DestinationNotFound(d) => {
+                format!("Configured destination not found: {d}")
+            }
+            MixtapeError::DeviceNotMounted {
+                label_or_uuid,
+                dev_path,
+            } => format!("Device '{label_or_uuid}' ({dev_path}) is connected but not mounted"),
+            MixtapeError::CommandFailed {
+                command,
+                code,
+                message,
+            } => format!("Command '{command}' failed (code {code:?}): {message}"),
+            MixtapeError::InsufficientSpace {
+                deficit,
+                available,
+                required,
+            } => format!(
+                "Insufficient space on destination: {deficit} short ({available} available, {required} required)"
+            ),
+            MixtapeError::InvalidInput(msg) => format!("Invalid input: {msg}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Language;
+
+    #[test]
+    fn formats_errors_in_es_and_en() {
+        let err = MixtapeError::DeviceNotMounted {
+            label_or_uuid: "DAP_SD".to_string(),
+            dev_path: "/dev/mmcblk0p1".to_string(),
+        };
+        assert!(err.display_for(Language::Es).contains("no montado"));
+        assert_eq!(
+            err.display_for(Language::En),
+            "Device 'DAP_SD' (/dev/mmcblk0p1) is connected but not mounted"
+        );
+
+        let smb = MixtapeError::SmbNotMounted {
+            server: "nas".to_string(),
+            share: "music".to_string(),
+        };
+        assert!(smb.display_for(Language::Es).contains("recurso SMB"));
+        assert_eq!(
+            smb.display_for(Language::En),
+            "SMB share //nas/music is not mounted"
+        );
+    }
+}
