@@ -4,9 +4,11 @@
 pub mod config;
 pub mod discovery;
 pub mod format;
+pub mod i18n;
 pub mod playlist;
 pub mod stats;
 pub mod sync;
+pub mod theme;
 
 use std::path::PathBuf;
 use thiserror::Error;

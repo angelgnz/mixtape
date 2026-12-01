@@ -20,6 +20,7 @@ Sincronizador de música hacia tarjetas Micro SD / reproductores portátiles (DA
   - Ordenamiento natural de pistas y discos (`1`, `2`, `10`, `CD1`, `CD2`, `CD10`).
   - Sanitización de caracteres problemáticos en FAT32/exFAT (`/ \ : * ? " < > |`) y cabecera `#EXTM3U` opcional.
 - **Estadísticas de biblioteca**: conteo de pistas, artistas, álbumes, distribución por formato de audio y ranking de artistas por tamaño.
+- **Localización y apariencia personalizable**: interfaz en **Español** e **Inglés** con detección automática del idioma y tema del sistema (`Seguir sistema`, `Claro`, `Oscuro`) y selector de color de acento desde el menú **Ajustes** (`Settings`) en la GUI o con atajos en la TUI.
 
 ---
 
@@ -60,6 +61,11 @@ Ejemplo multi-perfil:
 
 ```toml
 active_profile = "microsd"
+
+[ui]
+language = "system" # "system" | "es" | "en"
+theme = "system"    # "system" | "light" | "dark"
+accent = "#E59A3C"
 
 [profiles.microsd]
 description = "Micro SD principal desde servidor SMB local"
@@ -117,8 +123,12 @@ También puedes usar la variable de entorno `MIXTAPE_CONFIG` o el flag `--config
 # Abrir la TUI interactiva (por defecto)
 mixtape
 
-# Abrir la interfaz gráfica de escritorio
+# Abrir la interfaz gráfica de escritorio (incluye vista "Ajustes" / "Settings" para idioma y apariencia)
 mixtape-gui
+
+# Forzar idioma temporalmente (--lang system|es|en en CLI, TUI y GUI)
+mixtape --lang en devices
+mixtape-gui --lang en
 
 # Simular sincronización y validar espacio antes de copiar
 mixtape sync --dry-run --m3u
@@ -154,6 +164,8 @@ mixtape profiles use dap_viaje
 | --- | --- |
 | `Tab` / `Shift+Tab` / `1`-`4` | Cambiar entre pestañas (Sincronización, Dispositivos, Estadísticas, Perfiles) |
 | `p` | Rotar el perfil activo |
+| `T` / `A` | Rotar tema (`Seguir sistema` / `Claro` / `Oscuro`) y color de acento |
+| `L` | Rotar idioma (`Seguir sistema` / `Español` / `English`) |
 | `d` / `m` / `x` | Alternar `--dry-run`, generación de playlists y `--delete` |
 | `s` / `Enter` | Iniciar sincronización (o simulación si `Dry-Run` está activo) |
 | `v` | Ejecutar vista previa (`--dry-run`) |

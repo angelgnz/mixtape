@@ -14,9 +14,29 @@ use mixtape_core::discovery::{
     find_smb_mount_in, resolve_destination, resolve_source,
 };
 use mixtape_core::format::{format_bytes, format_duration};
+use mixtape_core::i18n::{Language, LanguageMode};
 use mixtape_core::playlist::{PlaylistKind, generate_playlists};
 use mixtape_core::stats::scan_library;
 use mixtape_core::sync::{ChangeKind, SyncEvent, SyncRequest, run_sync};
+
+use crate::i18n::{self, strings};
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub enum LangArg {
+    System,
+    Es,
+    En,
+}
+
+impl From<LangArg> for LanguageMode {
+    fn from(value: LangArg) -> Self {
+        match value {
+            LangArg::System => LanguageMode::System,
+            LangArg::Es => LanguageMode::Es,
+            LangArg::En => LanguageMode::En,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -32,6 +52,10 @@ pub struct Cli {
     /// Nombre del perfil a utilizar.
     #[arg(short = 'p', long, global = true, value_name = "PERFIL")]
     pub profile: Option<String>,
+
+    /// Idioma de la interfaz (system, es, en).
+    #[arg(long, global = true, value_enum, value_name = "LANG")]
+    pub lang: Option<LangArg>,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -171,20 +195,24 @@ pub fn run_command(
     config_path: PathBuf,
     config_exists: bool,
     profile_override: Option<String>,
+    lang: Language,
 ) -> Result<()> {
     match command {
         Command::Tui => unreachable!("handled in main"),
-        Command::Sync(args) => cmd_sync(&config, profile_override.as_deref(), args),
-        Command::Preview(args) => cmd_preview(&config, profile_override.as_deref(), args),
-        Command::Playlists(args) => cmd_playlists(&config, profile_override.as_deref(), args),
-        Command::Devices(args) => cmd_devices(&config, profile_override.as_deref(), args),
-        Command::Stats(args) => cmd_stats(&config, profile_override.as_deref(), args),
+        Command::Sync(args) => cmd_sync(&config, profile_override.as_deref(), args, lang),
+        Command::Preview(args) => cmd_preview(&config, profile_override.as_deref(), args, lang),
+        Command::Playlists(args) => {
+            cmd_playlists(&config, profile_override.as_deref(), args, lang)
+        }
+        Command::Devices(args) => cmd_devices(&config, profile_override.as_deref(), args, lang),
+        Command::Stats(args) => cmd_stats(&config, profile_override.as_deref(), args, lang),
         Command::Profiles { action } => cmd_profiles(
             config,
             config_path,
             config_exists,
             profile_override.as_deref(),
             action,
+            lang,
         ),
     }
 }
@@ -192,30 +220,34 @@ pub fn run_command(
 fn resolve_src_path(
     profile: &mixtape_core::config::Profile,
     override_path: Option<&PathBuf>,
+    lang: Language,
 ) -> Result<(PathBuf, String)> {
+    let s = strings(lang);
     if let Some(p) = override_path {
         if !p.is_dir() {
             return Err(MixtapeError::SourceNotFound(p.clone()).into());
         }
-        return Ok((p.clone(), format!("{} (Manual)", p.display())));
+        return Ok((p.clone(), format!("{} {}", p.display(), s.cli_manual_tag)));
     }
     let resolved = resolve_source(&profile.source, true)?;
     Ok((
         resolved.path,
-        format!("{} [{}]", resolved.display, resolved.method.label()),
+        format!("{} [{}]", resolved.display, resolved.method.label_for(lang)),
     ))
 }
 
 fn resolve_dst_path(
     profile: &mixtape_core::config::Profile,
     override_path: Option<&PathBuf>,
+    lang: Language,
 ) -> Result<(PathBuf, Option<mixtape_core::discovery::DiskSpace>, String)> {
+    let s = strings(lang);
     if let Some(p) = override_path {
         if !p.is_dir() {
             return Err(MixtapeError::DestinationNotFound(p.display().to_string()).into());
         }
         let sp = disk_space(p).ok();
-        return Ok((p.clone(), sp, "Ruta manual".to_string()));
+        return Ok((p.clone(), sp, s.cli_manual_path.to_string()));
     }
     let devices = discover_devices().unwrap_or_default();
     let resolved = resolve_destination(&profile.destination, &devices)?;
@@ -226,10 +258,12 @@ fn cmd_sync(
     config: &MixtapeConfig,
     profile_name: Option<&str>,
     args: SyncArgs,
+    lang: Language,
 ) -> Result<()> {
+    let s = strings(lang);
     let (pname, profile) = config.get_profile(profile_name)?;
-    let (src_path, src_desc) = resolve_src_path(profile, args.source.as_ref())?;
-    let (dst_path, dst_space, dst_desc) = resolve_dst_path(profile, args.dest.as_ref())?;
+    let (src_path, src_desc) = resolve_src_path(profile, args.source.as_ref(), lang)?;
+    let (dst_path, dst_space, dst_desc) = resolve_dst_path(profile, args.dest.as_ref(), lang)?;
 
     let mut sync_opts = profile.sync.clone();
     if args.delete {
@@ -246,26 +280,30 @@ fn cmd_sync(
         profile.playlists.enabled
     };
 
-    println!("Perfil:  {pname}");
-    println!("Origen:  {} ({src_desc})", src_path.display());
-    println!("Destino: {} ({dst_desc})", dst_path.display());
+    println!("{} {pname}", s.cli_profile_label);
+    println!("{} {} ({src_desc})", s.cli_source_label, src_path.display());
+    println!("{} {} ({dst_desc})", s.cli_dest_label, dst_path.display());
     if let Some(sp) = dst_space {
         println!(
-            "Espacio: {} libres de {} ({:.1}% usado)",
-            format_bytes(sp.available_bytes),
-            format_bytes(sp.total_bytes),
-            sp.used_percent
+            "{}",
+            i18n::cli_space_line(
+                lang,
+                &format_bytes(sp.available_bytes),
+                &format_bytes(sp.total_bytes),
+                sp.used_percent,
+            )
         );
     }
 
     let protected_dirs = vec![profile.playlists.directory.clone()];
     let cancel = Arc::new(AtomicBool::new(false));
+    let mut preflight_needed_bytes: Option<u64> = None;
 
     // Verificación previa de espacio antes de copiar archivos reales.
     if !args.dry_run
         && let Some(sp) = dst_space
     {
-        println!("🔎 Verificando cambios pendientes y espacio en destino...");
+        println!("{}", s.cli_checking_space);
         let check_req = SyncRequest {
             source: src_path.clone(),
             destination: dst_path.clone(),
@@ -275,13 +313,17 @@ fn cmd_sync(
         };
         let pre = run_sync(&check_req, Arc::clone(&cancel), |_| {})?;
         let needed = pre.pending_transfer_bytes();
+        preflight_needed_bytes = Some(needed);
         match check_space(&sp, needed) {
             SpaceStatus::Ok => {}
             SpaceStatus::LowSpace { margin_bytes } => {
                 println!(
-                    "⚠️  Advertencia: espacio ajustado tras copiar {} (margen restante: {}).",
-                    format_bytes(needed),
-                    format_bytes(margin_bytes)
+                    "{}",
+                    i18n::cli_low_space_warn(
+                        lang,
+                        &format_bytes(needed),
+                        &format_bytes(margin_bytes),
+                    )
                 );
             }
             SpaceStatus::Insufficient { deficit_bytes } => {
@@ -294,19 +336,19 @@ fn cmd_sync(
                     .into());
                 }
                 println!(
-                    "⚠️  Espacio insuficiente (faltan {}), continuando por --force...",
-                    format_bytes(deficit_bytes)
+                    "{}",
+                    i18n::cli_insufficient_force(lang, &format_bytes(deficit_bytes))
                 );
             }
         }
     }
 
     if args.dry_run {
-        println!("⚠️  Ejecutando en MODO SIMULACIÓN (--dry-run). No se modificará el destino.");
+        println!("{}", s.cli_dry_run_banner);
     } else if sync_opts.delete {
         println!(
-            "⚠️  --delete activo: los archivos ausentes en origen se eliminarán del destino (conservando {}/).",
-            profile.playlists.directory
+            "{}",
+            i18n::cli_delete_warn(lang, &profile.playlists.directory)
         );
     }
 
@@ -322,17 +364,23 @@ fn cmd_sync(
     let mut had_progress_line = false;
     let report = run_sync(&req, cancel, |ev| match ev {
         SyncEvent::Progress(p) => {
+            let eff_pct = p.effective_percent(preflight_needed_bytes);
+            let chk_hint = p
+                .checked_files()
+                .map(|(c, t)| format!(" | {c}/{t}"))
+                .unwrap_or_default();
             let file_hint = p
                 .current_file
                 .as_deref()
                 .map(|f| truncate_tail(f, 32))
                 .unwrap_or_default();
             print!(
-                "\r⏳ {:>3}% | {} | {:>10} | ETA {} | {}   ",
-                p.percent,
+                "\r⏳ {:>3.0}% | {} | {:>10} | ETA {}{} | {}   ",
+                eff_pct,
                 format_bytes(p.bytes_transferred),
                 p.speed,
                 if p.eta.is_empty() { "--:--" } else { &p.eta },
+                chk_hint,
                 file_hint
             );
             let _ = io::stdout().flush();
@@ -349,7 +397,7 @@ fn cmd_sync(
                 }
                 println!(
                     "  [{:<11}] {:>9}  {}",
-                    ch.kind.label(),
+                    ch.kind.label_for(lang),
                     format_bytes(ch.size_bytes),
                     ch.rel_path
                 );
@@ -363,37 +411,46 @@ fn cmd_sync(
     }
     println!("------------------------------------------------------------");
     println!(
-        "Resumen: +{} nuevos ({}) | ~{} actualizados ({}) | -{} borrados | {}",
-        report.added_count,
-        format_bytes(report.added_bytes),
-        report.updated_count,
-        format_bytes(report.updated_bytes),
-        report.deleted_count,
-        format_duration(report.duration_secs)
+        "{}",
+        i18n::cli_sync_summary(
+            lang,
+            report.added_count,
+            &format_bytes(report.added_bytes),
+            report.updated_count,
+            &format_bytes(report.updated_bytes),
+            report.deleted_count,
+            &format_duration(report.duration_secs),
+        )
     );
 
     if args.dry_run {
         if let Some(sp) = dst_space {
-            print_space_impact(&sp, report.pending_transfer_bytes());
+            print_space_impact(&sp, report.pending_transfer_bytes(), lang);
         }
         if make_playlists {
-            println!("ℹ️  Las playlists no se escriben en modo simulación.");
+            println!("{}", s.cli_playlists_skipped_dry_run);
         }
         return Ok(());
     }
 
     if make_playlists {
         println!(
-            "🎵 Generando listas {} en {}/...",
-            profile.playlists.format.extension().to_uppercase(),
-            profile.playlists.directory
+            "{}",
+            i18n::cli_generating_playlists_dir(
+                lang,
+                &profile.playlists.format.extension().to_uppercase(),
+                &profile.playlists.directory,
+            )
         );
         let pl = generate_playlists(&dst_path, &profile.playlists, false)?;
         println!(
-            "✅ {} listas generadas ({} pistas indexadas, {} listas anteriores limpiadas).",
-            pl.playlists.len(),
-            pl.total_tracks,
-            pl.removed_old_count
+            "{}",
+            i18n::cli_playlists_done(
+                lang,
+                pl.playlists.len(),
+                pl.total_tracks,
+                pl.removed_old_count,
+            )
         );
     }
 
@@ -404,19 +461,21 @@ fn cmd_preview(
     config: &MixtapeConfig,
     profile_name: Option<&str>,
     args: PreviewArgs,
+    lang: Language,
 ) -> Result<()> {
+    let s = strings(lang);
     let (pname, profile) = config.get_profile(profile_name)?;
-    let (src_path, src_desc) = resolve_src_path(profile, args.source.as_ref())?;
-    let (dst_path, dst_space, dst_desc) = resolve_dst_path(profile, args.dest.as_ref())?;
+    let (src_path, src_desc) = resolve_src_path(profile, args.source.as_ref(), lang)?;
+    let (dst_path, dst_space, dst_desc) = resolve_dst_path(profile, args.dest.as_ref(), lang)?;
 
     let mut opts = profile.sync.clone();
     if args.delete {
         opts.delete = true;
     }
 
-    println!("Vista previa (simulación) — perfil '{pname}'");
-    println!("Origen:  {} ({src_desc})", src_path.display());
-    println!("Destino: {} ({dst_desc})", dst_path.display());
+    println!("{}", i18n::cli_preview_header(lang, pname));
+    println!("{} {} ({src_desc})", s.cli_source_label, src_path.display());
+    println!("{} {} ({dst_desc})", s.cli_dest_label, dst_path.display());
 
     let req = SyncRequest {
         source: src_path,
@@ -443,27 +502,30 @@ fn cmd_preview(
         .filter(|c| c.kind == ChangeKind::Deleted)
         .collect();
 
-    print_change_group("Nuevos", &added);
-    print_change_group("Actualizados", &updated);
-    print_change_group("Borrados", &deleted);
+    print_change_group(s.cli_group_added, &added, lang);
+    print_change_group(s.cli_group_updated, &updated, lang);
+    print_change_group(s.cli_group_deleted, &deleted, lang);
 
     println!();
     println!(
-        "Total estimado a transferir: {} ({} nuevos, {} actualizados, {} borrados) en {}",
-        format_bytes(report.pending_transfer_bytes()),
-        report.added_count,
-        report.updated_count,
-        report.deleted_count,
-        format_duration(report.duration_secs)
+        "{}",
+        i18n::cli_preview_total(
+            lang,
+            &format_bytes(report.pending_transfer_bytes()),
+            report.added_count,
+            report.updated_count,
+            report.deleted_count,
+            &format_duration(report.duration_secs),
+        )
     );
 
     if let Some(sp) = dst_space {
-        print_space_impact(&sp, report.pending_transfer_bytes());
+        print_space_impact(&sp, report.pending_transfer_bytes(), lang);
     }
     Ok(())
 }
 
-fn print_change_group(title: &str, items: &[&mixtape_core::sync::FileChange]) {
+fn print_change_group(title: &str, items: &[&mixtape_core::sync::FileChange], lang: Language) {
     if items.is_empty() {
         return;
     }
@@ -476,32 +538,41 @@ fn print_change_group(title: &str, items: &[&mixtape_core::sync::FileChange]) {
         );
     }
     if items.len() > 40 {
-        println!("  ... y {} archivos más", items.len() - 40);
+        println!("{}", i18n::cli_more_files(lang, items.len() - 40));
     }
 }
 
-fn print_space_impact(sp: &mixtape_core::discovery::DiskSpace, needed: u64) {
+fn print_space_impact(sp: &mixtape_core::discovery::DiskSpace, needed: u64, lang: Language) {
     match check_space(sp, needed) {
         SpaceStatus::Ok => {
             println!(
-                "✅ Espacio disponible suficiente: {} libres (requerido {}).",
-                format_bytes(sp.available_bytes),
-                format_bytes(needed)
+                "{}",
+                i18n::cli_space_ok(
+                    lang,
+                    &format_bytes(sp.available_bytes),
+                    &format_bytes(needed),
+                )
             );
         }
         SpaceStatus::LowSpace { margin_bytes } => {
             println!(
-                "⚠️  Espacio ajustado: quedarían {} libres después de copiar {}.",
-                format_bytes(margin_bytes),
-                format_bytes(needed)
+                "{}",
+                i18n::cli_space_low(
+                    lang,
+                    &format_bytes(margin_bytes),
+                    &format_bytes(needed),
+                )
             );
         }
         SpaceStatus::Insufficient { deficit_bytes } => {
             println!(
-                "❌ Espacio insuficiente: faltan {} (disponible {}, requerido {}).",
-                format_bytes(deficit_bytes),
-                format_bytes(sp.available_bytes),
-                format_bytes(needed)
+                "{}",
+                i18n::cli_space_insufficient(
+                    lang,
+                    &format_bytes(deficit_bytes),
+                    &format_bytes(sp.available_bytes),
+                    &format_bytes(needed),
+                )
             );
         }
     }
@@ -511,18 +582,25 @@ fn cmd_playlists(
     config: &MixtapeConfig,
     profile_name: Option<&str>,
     args: PlaylistsArgs,
+    lang: Language,
 ) -> Result<()> {
+    let s = strings(lang);
     let (pname, profile) = config.get_profile(profile_name)?;
-    let (dst_path, _, dst_desc) = resolve_dst_path(profile, args.dest.as_ref())?;
+    let (dst_path, _, dst_desc) = resolve_dst_path(profile, args.dest.as_ref(), lang)?;
 
     println!(
-        "Generando listas {} en {} ({dst_desc}, perfil '{pname}')...",
-        profile.playlists.format.extension().to_uppercase(),
-        dst_path.display()
+        "{}",
+        i18n::cli_playlists_cmd_banner(
+            lang,
+            &profile.playlists.format.extension().to_uppercase(),
+            &dst_path.display().to_string(),
+            &dst_desc,
+            pname,
+        )
     );
     let report = generate_playlists(&dst_path, &profile.playlists, args.dry_run)?;
     if args.dry_run {
-        println!("(Simulación: no se escribieron archivos)");
+        println!("{}", s.cli_playlists_dry_run_note);
     }
 
     let all_count = report
@@ -542,25 +620,34 @@ fn cmd_playlists(
         .count();
 
     println!(
-        "Carpeta: {} | Pistas indexadas: {} | Listas: {} (Global: {}, Artista: {}, Álbum: {})",
-        report.output_dir.display(),
-        report.total_tracks,
-        report.playlists.len(),
-        all_count,
-        artist_count,
-        album_count
+        "{}",
+        i18n::cli_playlists_summary_line(
+            lang,
+            &report.output_dir.display().to_string(),
+            report.total_tracks,
+            report.playlists.len(),
+            all_count,
+            artist_count,
+            album_count,
+        )
     );
 
     for p in report.playlists.iter().take(25) {
         let tag = match p.kind {
-            PlaylistKind::All => "GLOBAL ",
-            PlaylistKind::Artist => "ARTISTA",
-            PlaylistKind::Album => "ÁLBUM  ",
+            PlaylistKind::All => s.cli_tag_all,
+            PlaylistKind::Artist => s.cli_tag_artist,
+            PlaylistKind::Album => s.cli_tag_album,
         };
-        println!("  [{tag}] {:>4} pistas  {}", p.track_count, p.name);
+        println!(
+            "  [{tag}] {:>4} {}  {}",
+            p.track_count, s.cli_tracks_word, p.name
+        );
     }
     if report.playlists.len() > 25 {
-        println!("  ... y {} listas más", report.playlists.len() - 25);
+        println!(
+            "{}",
+            i18n::cli_more_playlists(lang, report.playlists.len() - 25)
+        );
     }
     Ok(())
 }
@@ -569,7 +656,9 @@ fn cmd_devices(
     config: &MixtapeConfig,
     profile_name: Option<&str>,
     args: DevicesArgs,
+    lang: Language,
 ) -> Result<()> {
+    let s = strings(lang);
     let (pname, profile) = config.get_profile(profile_name)?;
     let devices = discover_devices()?;
     let filtered: Vec<_> = devices
@@ -578,15 +667,27 @@ fn cmd_devices(
         .collect();
 
     println!(
-        "Dispositivos de almacenamiento ({}):",
-        if args.all { "todos" } else { "extraíbles" }
+        "{}",
+        i18n::cli_devices_heading(
+            lang,
+            if args.all {
+                s.cli_devices_all
+            } else {
+                s.cli_devices_removable
+            },
+        )
     );
     if filtered.is_empty() {
-        println!("  (No se detectaron dispositivos extraíbles. Usa --all para ver discos internos.)");
+        println!("{}", s.cli_devices_none);
     } else {
         println!(
-            "  {:<12} {:<16} {:<18} {:>10} {:>10} MONTAJE",
-            "DISPOSITIVO", "ETIQUETA", "UUID", "TAMAÑO", "LIBRE"
+            "  {:<12} {:<16} {:<18} {:>10} {:>10} {}",
+            s.cli_col_device,
+            s.cli_col_label,
+            s.cli_col_uuid,
+            s.cli_col_size,
+            s.cli_col_free,
+            s.cli_col_mount
         );
         for d in &filtered {
             let lbl = d.label.as_deref().unwrap_or("-");
@@ -600,7 +701,7 @@ fn cmd_devices(
                 .mountpoint
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(no montado)".to_string());
+                .unwrap_or_else(|| s.cli_not_mounted.to_string());
             println!(
                 "  {:<12} {:<16} {:<18} {:>10} {:>10} {}",
                 d.name,
@@ -613,34 +714,47 @@ fn cmd_devices(
         }
     }
 
-    println!("\nEstado de origen del perfil '{pname}':");
+    println!("{}", i18n::cli_source_status_heading(lang, pname));
     match &profile.source {
         SourceConfig::Smb { server, share, .. } => {
             let run_user = current_run_user_dir();
             match find_smb_mount_in(&run_user, server, share) {
                 Some((path, method)) => {
                     println!(
-                        "  ✅ SMB //{server}/{share} montado vía {} en {}",
-                        method.label(),
-                        path.display()
+                        "{}",
+                        i18n::cli_smb_mounted_line(
+                            lang,
+                            server,
+                            share,
+                            method.label_for(lang),
+                            &path.display().to_string(),
+                        )
                     );
                 }
                 None => {
-                    println!("  ⚠️  SMB //{server}/{share} no está montado actualmente.");
+                    println!("{}", i18n::cli_smb_not_mounted_line(lang, server, share));
                 }
             }
         }
         SourceConfig::Local { path } => {
-            let status = if path.is_dir() { "✅ disponible" } else { "❌ no encontrado" };
+            let status = if path.is_dir() {
+                s.cli_local_available
+            } else {
+                s.cli_local_not_found
+            };
             println!("  {status}: {}", path.display());
         }
     }
 
     if let DestinationConfig::Device { uuid, label, .. } = &profile.destination {
         println!(
-            "Destino configurado en '{pname}': UUID={}, Etiqueta={}",
-            uuid.as_deref().unwrap_or("-"),
-            label.as_deref().unwrap_or("-")
+            "{}",
+            i18n::cli_configured_dest(
+                lang,
+                pname,
+                uuid.as_deref().unwrap_or("-"),
+                label.as_deref().unwrap_or("-"),
+            )
         );
     }
 
@@ -651,32 +765,40 @@ fn cmd_stats(
     config: &MixtapeConfig,
     profile_name: Option<&str>,
     args: StatsArgs,
+    lang: Language,
 ) -> Result<()> {
+    let s = strings(lang);
     let (pname, profile) = config.get_profile(profile_name)?;
     let root = if let Some(p) = args.path {
         p
     } else {
         match args.target {
-            StatsTarget::Dest => resolve_dst_path(profile, None)?.0,
-            StatsTarget::Source => resolve_src_path(profile, None)?.0,
+            StatsTarget::Dest => resolve_dst_path(profile, None, lang)?.0,
+            StatsTarget::Source => resolve_src_path(profile, None, lang)?.0,
         }
     };
 
-    println!("Escaneando biblioteca en {} (perfil '{pname}')...", root.display());
+    println!(
+        "{}",
+        i18n::cli_scanning_library(lang, &root.display().to_string(), pname)
+    );
     let stats = scan_library(&root, &profile.playlists, None)?;
 
     println!("------------------------------------------------------------");
     println!(
-        "Pistas: {} | Artistas: {} | Álbumes: {} | Tamaño: {} | Playlists: {}",
-        stats.total_tracks,
-        stats.artists_count,
-        stats.albums_count,
-        format_bytes(stats.total_bytes),
-        stats.playlist_count
+        "{}",
+        i18n::cli_stats_summary(
+            lang,
+            stats.total_tracks,
+            stats.artists_count,
+            stats.albums_count,
+            &format_bytes(stats.total_bytes),
+            stats.playlist_count,
+        )
     );
 
     if !stats.formats.is_empty() {
-        println!("\nDistribución por formato:");
+        println!("{}", s.cli_format_distribution);
         for f in &stats.formats {
             let filled = ((f.percent_tracks / 100.0) * 24.0).round() as usize;
             let bar = format!(
@@ -685,21 +807,22 @@ fn cmd_stats(
                 "░".repeat(24usize.saturating_sub(filled.min(24)))
             );
             println!(
-                "  {:<6} {} {:>5.1}%  {:>5} pistas ({})",
+                "  {:<6} {} {:>5.1}%  {:>5} {} ({})",
                 f.extension,
                 bar,
                 f.percent_tracks,
                 f.count,
+                s.cli_tracks_word,
                 format_bytes(f.bytes)
             );
         }
     }
 
     if !stats.top_artists.is_empty() {
-        println!("\nTop 15 artistas por tamaño:");
+        println!("{}", s.cli_top_artists);
         println!(
             "  {:<32} {:>7} {:>7} {:>10}",
-            "ARTISTA", "ÁLBUMES", "PISTAS", "TAMAÑO"
+            s.cli_col_artist, s.cli_col_albums, s.cli_col_tracks, s.cli_col_size
         );
         for a in stats.top_artists.iter().take(15) {
             println!(
@@ -720,13 +843,22 @@ fn cmd_profiles(
     config_exists: bool,
     profile_override: Option<&str>,
     action: ProfilesAction,
+    lang: Language,
 ) -> Result<()> {
+    let s = strings(lang);
     match action {
         ProfilesAction::List => {
             println!(
-                "Archivo de configuración: {} ({})",
-                config_path.display(),
-                if config_exists { "guardado" } else { "por defecto sin guardar" }
+                "{}",
+                i18n::cli_cfg_file_line(
+                    lang,
+                    &config_path.display().to_string(),
+                    if config_exists {
+                        s.cli_cfg_saved
+                    } else {
+                        s.cli_cfg_unsaved
+                    },
+                )
             );
             for (name, prof) in &config.profiles {
                 let marker = if name == &config.active_profile { "*" } else { " " };
@@ -737,31 +869,42 @@ fn cmd_profiles(
             let target = name.as_deref().or(profile_override);
             let (pname, prof) = config.get_profile(target)?;
             println!(
-                "Perfil '{pname}'{} ({}):",
-                if pname == config.active_profile { " [activo]" } else { "" },
-                config_path.display()
+                "{}",
+                i18n::cli_profile_detail_header(
+                    lang,
+                    pname,
+                    if pname == config.active_profile {
+                        s.cli_profile_active_tag
+                    } else {
+                        ""
+                    },
+                    &config_path.display().to_string(),
+                )
             );
-            let toml_str = toml::to_string_pretty(prof).context("Error serializando perfil")?;
+            let toml_str = toml::to_string_pretty(prof).context(s.cli_serialize_err)?;
             println!("{toml_str}");
         }
         ProfilesAction::Use { name } => {
             config.set_active_profile(&name)?;
             config.save(&config_path)?;
             println!(
-                "✅ Perfil activo cambiado a '{name}' en {}",
-                config_path.display()
+                "{}",
+                i18n::cli_profile_switched(lang, &name, &config_path.display().to_string())
             );
         }
         ProfilesAction::Init { force } => {
             if config_path.exists() && !force {
                 bail!(
-                    "El archivo {} ya existe. Usa --force si deseas sobrescribirlo.",
-                    config_path.display()
+                    "{}",
+                    i18n::cli_init_exists_err(lang, &config_path.display().to_string())
                 );
             }
             let default_cfg = MixtapeConfig::default();
             default_cfg.save(&config_path)?;
-            println!("✅ Configuración inicial escrita en {}", config_path.display());
+            println!(
+                "{}",
+                i18n::cli_init_written(lang, &config_path.display().to_string())
+            );
         }
     }
     Ok(())

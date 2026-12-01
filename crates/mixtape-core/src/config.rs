@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::theme::UiConfig;
 use crate::{MixtapeError, Result};
 
 /// Devuelve la ruta por defecto de `config.toml` (`~/.config/mixtape/config.toml`),
@@ -26,6 +27,8 @@ pub fn default_config_path() -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MixtapeConfig {
     pub active_profile: String,
+    #[serde(default)]
+    pub ui: UiConfig,
     pub profiles: BTreeMap<String, Profile>,
 }
 
@@ -204,6 +207,7 @@ impl Default for MixtapeConfig {
 
         Self {
             active_profile: "microsd".to_string(),
+            ui: UiConfig::default(),
             profiles,
         }
     }
@@ -344,5 +348,44 @@ mod tests {
         assert!(existed);
         assert_eq!(loaded_path, cfg_path);
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn loads_legacy_toml_without_ui_section_and_roundtrips_custom_ui() {
+        use crate::i18n::LanguageMode;
+        use crate::theme::ThemeMode;
+
+        let legacy = r#"
+active_profile = "microsd"
+
+[profiles.microsd]
+description = "Demo"
+
+[profiles.microsd.source]
+kind = "local"
+path = "/tmp/src"
+
+[profiles.microsd.destination]
+kind = "path"
+path = "/tmp/dst"
+"#;
+        let parsed: MixtapeConfig = toml::from_str(legacy).unwrap();
+        assert_eq!(parsed.ui, UiConfig::default());
+        assert_eq!(parsed.ui.language, LanguageMode::System);
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let mut custom = parsed;
+        custom.ui = UiConfig {
+            theme: ThemeMode::Light,
+            accent: "#2FB578".to_string(),
+            language: LanguageMode::En,
+        };
+        custom.save(&cfg_path).unwrap();
+
+        let (reloaded, _, _) = MixtapeConfig::load_or_default(Some(&cfg_path)).unwrap();
+        assert_eq!(reloaded.ui.theme, ThemeMode::Light);
+        assert_eq!(reloaded.ui.accent, "#2FB578");
+        assert_eq!(reloaded.ui.language, LanguageMode::En);
     }
 }

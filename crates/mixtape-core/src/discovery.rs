@@ -10,6 +10,7 @@ use std::process::Command;
 use serde::{Deserialize, Deserializer};
 
 use crate::config::{DestinationConfig, SourceConfig};
+use crate::i18n::Language;
 use crate::{MixtapeError, Result};
 
 /// Método mediante el cual se resolvió el origen musical.
@@ -23,11 +24,16 @@ pub enum SourceMethod {
 
 impl SourceMethod {
     pub fn label(self) -> &'static str {
-        match self {
-            SourceMethod::Local => "Local",
-            SourceMethod::Gvfs => "GVFS",
-            SourceMethod::KioFuse => "KIO-FUSE",
-            SourceMethod::GvfsAutoMounted => "GVFS (automontado)",
+        self.label_for(Language::Es)
+    }
+
+    pub fn label_for(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (SourceMethod::Local, _) => "Local",
+            (SourceMethod::Gvfs, _) => "GVFS",
+            (SourceMethod::KioFuse, _) => "KIO-FUSE",
+            (SourceMethod::GvfsAutoMounted, Language::Es) => "GVFS (automontado)",
+            (SourceMethod::GvfsAutoMounted, Language::En) => "GVFS (auto-mounted)",
         }
     }
 }

@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::SyncOptions;
+use crate::i18n::Language;
 use crate::{MixtapeError, Result};
 
 /// Tipo de cambio detectado por `rsync --itemize-changes`.
@@ -23,12 +24,21 @@ pub enum ChangeKind {
 
 impl ChangeKind {
     pub fn label(self) -> &'static str {
-        match self {
-            ChangeKind::Added => "Nuevo",
-            ChangeKind::Updated => "Actualizado",
-            ChangeKind::Deleted => "Borrado",
-            ChangeKind::MetadataOnly => "Metadatos",
-            ChangeKind::Directory => "Carpeta",
+        self.label_for(Language::Es)
+    }
+
+    pub fn label_for(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (ChangeKind::Added, Language::Es) => "Nuevo",
+            (ChangeKind::Added, Language::En) => "Added",
+            (ChangeKind::Updated, Language::Es) => "Actualizado",
+            (ChangeKind::Updated, Language::En) => "Updated",
+            (ChangeKind::Deleted, Language::Es) => "Borrado",
+            (ChangeKind::Deleted, Language::En) => "Deleted",
+            (ChangeKind::MetadataOnly, Language::Es) => "Metadatos",
+            (ChangeKind::MetadataOnly, Language::En) => "Metadata",
+            (ChangeKind::Directory, Language::Es) => "Carpeta",
+            (ChangeKind::Directory, Language::En) => "Folder",
         }
     }
 }
@@ -51,6 +61,43 @@ pub struct SyncProgress {
     pub files_transferred: u64,
     pub remaining_checks: Option<(u64, u64)>,
     pub current_file: Option<String>,
+}
+
+impl SyncProgress {
+    /// Devuelve `(verificados, total)` a partir de `to-chk`/`ir-chk` cuando `total > 0`.
+    pub fn checked_files(&self) -> Option<(u64, u64)> {
+        let (rem, total) = self.remaining_checks?;
+        if total == 0 {
+            return None;
+        }
+        Some((total.saturating_sub(rem), total))
+    }
+
+    /// Calcula el porcentaje efectivo combinando el `%` global de rsync, el progreso por bytes
+    /// esperados (útil en actualizaciones pequeñas dentro de bibliotecas grandes) y archivos verificados.
+    pub fn effective_percent(&self, expected_transfer_bytes: Option<u64>) -> f32 {
+        if let Some(exp) = expected_transfer_bytes
+            && exp > 0
+            && self.bytes_transferred > 0
+        {
+            let delta_pct = (self.bytes_transferred as f32 / exp as f32 * 100.0).min(100.0);
+            let mut pct = delta_pct.max(self.percent as f32);
+            if let Some((rem, _)) = self.remaining_checks
+                && rem > 0
+            {
+                pct = pct.min(99.0);
+            }
+            return pct.clamp(0.0, 100.0);
+        }
+
+        if let Some((checked, total)) = self.checked_files() {
+            return (self.percent as f32)
+                .max(checked as f32 / total as f32 * 100.0)
+                .clamp(0.0, 100.0);
+        }
+
+        (self.percent as f32).clamp(0.0, 100.0)
+    }
 }
 
 /// Resumen completo al finalizar una ejecución de `rsync`.
@@ -189,9 +236,15 @@ pub fn parse_out_format_line(line: &str) -> Option<FileChange> {
         let bytes = code_trim.as_bytes();
         let kind = if bytes.get(1) == Some(&b'd') {
             ChangeKind::Directory
-        } else if code_trim.starts_with(">f+++++++++") || code_trim.starts_with("cf+++++++++") {
+        } else if code_trim.starts_with(">f+++++++++")
+            || code_trim.starts_with("cf+++++++++")
+            || code_trim.starts_with("<f+++++++++")
+        {
             ChangeKind::Added
-        } else if code_trim.starts_with(">f") || code_trim.starts_with("cf") {
+        } else if code_trim.starts_with(">f")
+            || code_trim.starts_with("cf")
+            || code_trim.starts_with("<f")
+        {
             ChangeKind::Updated
         } else if code_trim.starts_with(".f") {
             ChangeKind::MetadataOnly
@@ -221,6 +274,49 @@ pub fn parse_out_format_line(line: &str) -> Option<FileChange> {
     None
 }
 
+/// Parsea un contador de bytes de `--info=progress2` (entero plano, sufijo `B` de rsync 3.5+ o unidades K/M/G/T).
+pub fn parse_progress2_bytes(token: &str) -> Option<u64> {
+    let cleaned = token.trim().replace(',', "");
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let split_idx = cleaned
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(cleaned.len());
+    let (num_part, unit_part) = cleaned.split_at(split_idx);
+    if num_part.is_empty() || num_part == "." {
+        return None;
+    }
+
+    let unit = unit_part.trim().to_ascii_lowercase();
+    if unit.is_empty() || unit == "b" {
+        if let Ok(exact) = num_part.parse::<u64>() {
+            return Some(exact);
+        }
+        let val = num_part.parse::<f64>().ok()?;
+        return Some(val.max(0.0).round() as u64);
+    }
+
+    let mult: f64 = match unit.as_str() {
+        "k" | "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "m" | "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "g" | "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        "t" | "tb" => 1_000_000_000_000.0,
+        "tib" => 1_099_511_627_776.0,
+        _ => return None,
+    };
+
+    let val = num_part.parse::<f64>().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some((val * mult).round() as u64)
+}
+
 /// Parsea una línea de progreso emitida por `rsync --info=progress2`.
 pub fn parse_progress2_line(line: &str) -> Option<SyncProgress> {
     let trimmed = line.trim();
@@ -229,7 +325,7 @@ pub fn parse_progress2_line(line: &str) -> Option<SyncProgress> {
     }
 
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    if tokens.len() < 4 {
+    if tokens.len() < 3 {
         return None;
     }
 
@@ -238,8 +334,7 @@ pub fn parse_progress2_line(line: &str) -> Option<SyncProgress> {
         return None;
     }
 
-    let bytes_str = tokens[percent_idx - 1].replace(',', "");
-    let bytes_transferred = bytes_str.parse::<u64>().ok()?;
+    let bytes_transferred = parse_progress2_bytes(tokens[percent_idx - 1])?;
     let pct_str = tokens[percent_idx].trim_end_matches('%');
     let percent = pct_str.parse::<u8>().ok()?.min(100);
 
@@ -404,6 +499,7 @@ pub fn run_sync<F: FnMut(SyncEvent)>(
     };
 
     let mut last_file: Option<String> = None;
+    let mut last_progress = SyncProgress::default();
 
     if let Some(mut out) = stdout {
         let mut chunk = [0u8; 4096];
@@ -423,7 +519,13 @@ pub fn run_sync<F: FnMut(SyncEvent)>(
                     if !pending.is_empty() {
                         let line = String::from_utf8_lossy(&pending).into_owned();
                         pending.clear();
-                        handle_stdout_line(&line, &mut report, &mut last_file, &mut on_event);
+                        handle_stdout_line(
+                            &line,
+                            &mut report,
+                            &mut last_file,
+                            &mut last_progress,
+                            &mut on_event,
+                        );
                     }
                 } else {
                     pending.push(b);
@@ -433,7 +535,13 @@ pub fn run_sync<F: FnMut(SyncEvent)>(
 
         if !pending.is_empty() {
             let line = String::from_utf8_lossy(&pending).into_owned();
-            handle_stdout_line(&line, &mut report, &mut last_file, &mut on_event);
+            handle_stdout_line(
+                &line,
+                &mut report,
+                &mut last_file,
+                &mut last_progress,
+                &mut on_event,
+            );
         }
     }
 
@@ -486,12 +594,20 @@ fn handle_stdout_line<F: FnMut(SyncEvent)>(
     line: &str,
     report: &mut SyncReport,
     last_file: &mut Option<String>,
+    last_progress: &mut SyncProgress,
     on_event: &mut F,
 ) {
     if let Some(mut prog) = parse_progress2_line(line) {
         if prog.current_file.is_none() {
             prog.current_file = last_file.clone();
         }
+        if prog.files_transferred == 0 && last_progress.files_transferred > 0 {
+            prog.files_transferred = last_progress.files_transferred;
+        }
+        if prog.remaining_checks.is_none() {
+            prog.remaining_checks = last_progress.remaining_checks;
+        }
+        *last_progress = prog.clone();
         on_event(SyncEvent::Progress(prog));
         return;
     }
@@ -533,6 +649,37 @@ mod tests {
         assert_eq!(prog.eta, "0:00:03");
         assert_eq!(prog.files_transferred, 4);
         assert_eq!(prog.remaining_checks, Some((12, 20)));
+        assert_eq!(prog.checked_files(), Some((8, 20)));
+
+        // Formato rsync 3.5.2 con sufijo 'B' y línea intermedia sin paréntesis
+        let prog35 = parse_progress2_line(
+            "         82,054B 100%   82.1MB/s    0:00:00 (xfr#7, to-chk=0/8)",
+        )
+        .expect("rsync 3.5.2 progress2");
+        assert_eq!(prog35.bytes_transferred, 82_054);
+        assert_eq!(prog35.percent, 100);
+        assert_eq!(prog35.files_transferred, 7);
+        assert_eq!(prog35.remaining_checks, Some((0, 8)));
+
+        let prog0 = parse_progress2_line(
+            "              0B   0%       0B/s    0:00:00 (xfr#0, to-chk=0/8)",
+        )
+        .expect("rsync 3.5.2 zero line");
+        assert_eq!(prog0.bytes_transferred, 0);
+        assert_eq!(prog0.percent, 0);
+
+        let prog_large = parse_progress2_line(
+            "  3,555,685,515B  93%   3.56TB/s    0:00:00 (xfr#6140, to-chk=0/6864)",
+        )
+        .expect("rsync 3.5.2 large line");
+        assert_eq!(prog_large.bytes_transferred, 3_555_685_515);
+        assert_eq!(prog_large.percent, 93);
+
+        let prog_human = parse_progress2_line("  45.5M  22%   12.00MB/s    0:00:04")
+            .expect("human readable mid-file line");
+        assert_eq!(prog_human.bytes_transferred, 45_500_000);
+        assert_eq!(prog_human.percent, 22);
+        assert_eq!(prog_human.remaining_checks, None);
 
         let added = parse_out_format_line(">f+++++++++|4096|Daft Punk/Track.flac").unwrap();
         assert_eq!(added.kind, ChangeKind::Added);
@@ -542,9 +689,34 @@ mod tests {
         let updated = parse_out_format_line(">f.st......|8192|Daft Punk/Track2.flac").unwrap();
         assert_eq!(updated.kind, ChangeKind::Updated);
 
+        let updated_recv = parse_out_format_line("<f.st......|8192|Daft Punk/Track3.flac").unwrap();
+        assert_eq!(updated_recv.kind, ChangeKind::Updated);
+
         let deleted = parse_out_format_line("*deleting  |0|Old/Track.mp3").unwrap();
         assert_eq!(deleted.kind, ChangeKind::Deleted);
         assert_eq!(deleted.rel_path, "Old/Track.mp3");
+    }
+
+    #[test]
+    fn effective_percent_handles_small_updates_and_expected_bytes() {
+        let p = SyncProgress {
+            bytes_transferred: 500_000,
+            percent: 0,
+            speed: "10.0MB/s".to_string(),
+            eta: "0:00:01".to_string(),
+            files_transferred: 1,
+            remaining_checks: Some((2, 10)),
+            current_file: None,
+        };
+        assert_eq!(p.effective_percent(None), 80.0);
+        assert_eq!(p.effective_percent(Some(1_000_000)), 50.0);
+
+        let p_over = SyncProgress {
+            bytes_transferred: 1_200_000,
+            remaining_checks: Some((1, 10)),
+            ..p
+        };
+        assert_eq!(p_over.effective_percent(Some(1_000_000)), 99.0);
     }
 
     #[test]
@@ -578,18 +750,48 @@ mod tests {
         assert_eq!(dry_rep.added_bytes, 20);
         assert!(!dst_dir.path().join("Artist/Album/01.mp3").exists());
 
-        // 2. Sincronización real
+        // 2. Sincronización real y emisión de progreso
         let real_req = SyncRequest {
             dry_run: false,
             ..dry_req.clone()
         };
-        let real_rep = run_sync(&real_req, Arc::clone(&cancel), |_| {}).unwrap();
+        let mut add_progress = Vec::new();
+        let real_rep = run_sync(&real_req, Arc::clone(&cancel), |ev| {
+            if let SyncEvent::Progress(p) = ev {
+                add_progress.push(p);
+            }
+        })
+        .unwrap();
         assert!(!real_rep.dry_run);
         assert_eq!(real_rep.added_count, 2);
+        assert!(!add_progress.is_empty(), "rsync debe emitir eventos de progreso");
+        assert!(
+            add_progress
+                .iter()
+                .any(|p| p.effective_percent(Some(20)) > 0.0)
+        );
         assert!(dst_dir.path().join("Artist/Album/01.mp3").exists());
         assert!(dst_dir.path().join("Artist/Album/02.mp3").exists());
 
-        // 3. Borrar track2 en origen y sincronizar con --delete (Playlists debe sobrevivir)
+        // 3. Actualizar track1 con contenido nuevo y mtime posterior -> debe emitir progreso > 0%
+        std::thread::sleep(Duration::from_millis(1200));
+        fs::write(&track1, b"1111111111_UPDATED_BYTES").unwrap();
+        let mut update_progress = Vec::new();
+        let upd_rep = run_sync(&real_req, Arc::clone(&cancel), |ev| {
+            if let SyncEvent::Progress(p) = ev {
+                update_progress.push(p);
+            }
+        })
+        .unwrap();
+        assert_eq!(upd_rep.updated_count, 1);
+        assert!(!update_progress.is_empty(), "actualización debe emitir progreso");
+        assert!(
+            update_progress
+                .iter()
+                .any(|p| p.effective_percent(Some(upd_rep.updated_bytes)) > 0.0)
+        );
+
+        // 4. Borrar track2 en origen y sincronizar con --delete (Playlists debe sobrevivir)
         fs::remove_file(&track2).unwrap();
         let del_opts = SyncOptions {
             delete: true,

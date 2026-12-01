@@ -17,9 +17,16 @@ use mixtape_core::discovery::{
     discover_devices, mount_block_device, mount_smb_gio, resolve_destination, resolve_source,
 };
 use mixtape_core::format::{format_bytes, format_duration};
+use mixtape_core::i18n::{Language, LanguageMode, detect_system_language, resolve_language};
 use mixtape_core::playlist::{PlaylistReport, generate_playlists};
 use mixtape_core::stats::{LibraryStats, scan_library};
 use mixtape_core::sync::{ChangeKind, FileChange, SyncEvent, SyncProgress, SyncReport, SyncRequest, run_sync};
+use mixtape_core::theme::{
+    ResolvedTheme, ThemeMode, detect_system_theme, format_hex_rgb, next_accent_preset,
+    resolve_theme_mode,
+};
+
+use crate::i18n::{self, strings, yes_no};
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -36,15 +43,60 @@ use ratatui::widgets::{
     Table, TableState, Tabs, Wrap,
 };
 
-// Paleta Cassette Deck
-const BG: Color = Color::Rgb(16, 17, 20);
-const SURFACE: Color = Color::Rgb(25, 26, 30);
-const AMBER: Color = Color::Rgb(230, 162, 60);
-const MINT: Color = Color::Rgb(76, 195, 138);
-const CORAL: Color = Color::Rgb(229, 83, 75);
-const SKY: Color = Color::Rgb(92, 164, 222);
-const MUTED: Color = Color::Rgb(133, 133, 139);
-const TEXT: Color = Color::Rgb(235, 235, 240);
+#[derive(Debug, Clone, Copy)]
+struct TuiPalette {
+    bg: Color,
+    surface: Color,
+    border: Color,
+    bar_border: Color,
+    highlight_bg: Color,
+    gauge_bg: Color,
+    pill_off_bg: Color,
+    accent: Color,
+    mint: Color,
+    coral: Color,
+    sky: Color,
+    muted: Color,
+    text: Color,
+}
+
+impl TuiPalette {
+    fn for_theme(theme: ResolvedTheme, accent_rgb: [u8; 3]) -> Self {
+        let accent = Color::Rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
+        match theme {
+            ResolvedTheme::Dark => Self {
+                bg: Color::Rgb(16, 17, 20),
+                surface: Color::Rgb(25, 26, 30),
+                border: Color::Rgb(55, 59, 69),
+                bar_border: Color::Rgb(45, 48, 56),
+                highlight_bg: Color::Rgb(42, 46, 56),
+                gauge_bg: Color::Rgb(35, 37, 43),
+                pill_off_bg: Color::Rgb(36, 38, 44),
+                accent,
+                mint: Color::Rgb(76, 195, 138),
+                coral: Color::Rgb(229, 83, 75),
+                sky: Color::Rgb(92, 164, 222),
+                muted: Color::Rgb(133, 133, 139),
+                text: Color::Rgb(235, 235, 240),
+            },
+            ResolvedTheme::Light => Self {
+                bg: Color::Rgb(246, 244, 240),
+                surface: Color::Rgb(255, 255, 255),
+                border: Color::Rgb(210, 205, 194),
+                bar_border: Color::Rgb(215, 210, 200),
+                highlight_bg: Color::Rgb(232, 228, 219),
+                gauge_bg: Color::Rgb(234, 231, 224),
+                pill_off_bg: Color::Rgb(234, 231, 224),
+                accent,
+                mint: Color::Rgb(30, 135, 85),
+                coral: Color::Rgb(201, 54, 47),
+                sky: Color::Rgb(35, 109, 176),
+                muted: Color::Rgb(110, 116, 130),
+                text: Color::Rgb(26, 28, 32),
+            },
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -57,12 +109,13 @@ pub enum Tab {
 impl Tab {
     const ALL: [Tab; 4] = [Tab::Sync, Tab::Devices, Tab::Stats, Tab::Profiles];
 
-    fn title(self) -> &'static str {
+    fn title(self, lang: Language) -> &'static str {
+        let s = strings(lang);
         match self {
-            Tab::Sync => "1 Sincronización",
-            Tab::Devices => "2 Dispositivos",
-            Tab::Stats => "3 Estadísticas",
-            Tab::Profiles => "4 Perfiles",
+            Tab::Sync => s.tab_sync,
+            Tab::Devices => s.tab_devices,
+            Tab::Stats => s.tab_stats,
+            Tab::Profiles => s.tab_profiles,
         }
     }
 
@@ -92,13 +145,14 @@ enum BusyJob {
 }
 
 impl BusyJob {
-    fn label(self) -> &'static str {
+    fn label(self, lang: Language) -> &'static str {
+        let s = strings(lang);
         match self {
-            BusyJob::Sync => "Sincronizando",
-            BusyJob::Preview => "Simulando",
-            BusyJob::Playlists => "Generando playlists",
-            BusyJob::ScanStats => "Escaneando biblioteca",
-            BusyJob::Mount => "Montando recurso",
+            BusyJob::Sync => s.job_sync,
+            BusyJob::Preview => s.job_preview,
+            BusyJob::Playlists => s.job_playlists,
+            BusyJob::ScanStats => s.job_scan_stats,
+            BusyJob::Mount => s.job_mount,
         }
     }
 }
@@ -118,6 +172,7 @@ enum WorkerMsg {
     PlaylistsDone(Result<PlaylistReport, String>),
     StatsDone(Result<LibraryStats, String>),
     MountDone(Result<String, String>),
+    SystemThemeDetected(ResolvedTheme),
 }
 
 /// Estado completo de la aplicación TUI.
@@ -152,6 +207,7 @@ pub struct App {
     pub change_scroll: usize,
     pub last_report: Option<SyncReport>,
     pub last_playlist_report: Option<PlaylistReport>,
+    last_preview_bytes: Option<(String, bool, u64)>,
     pub log_lines: Vec<String>,
 
     // Estadísticas
@@ -167,6 +223,12 @@ pub struct App {
     pub status_is_error: bool,
     status_at: Option<Instant>,
 
+    // Apariencia e idioma
+    system_theme: ResolvedTheme,
+    palette: TuiPalette,
+    system_language: Language,
+    lang: Language,
+
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 }
@@ -177,6 +239,7 @@ impl App {
         config_path: PathBuf,
         config_exists: bool,
         profile_override: Option<String>,
+        lang_override: Option<LanguageMode>,
     ) -> Self {
         let active_name = profile_override
             .filter(|name| config.profiles.contains_key(name))
@@ -186,6 +249,16 @@ impl App {
             .get_profile(Some(&active_name))
             .map(|(_, p)| (p.playlists.enabled, p.sync.delete))
             .unwrap_or((true, false));
+
+        let system_theme = ResolvedTheme::Dark;
+        let resolved = resolve_theme_mode(config.ui.theme, Some(system_theme));
+        let palette = TuiPalette::for_theme(resolved, config.ui.accent_rgb());
+
+        let system_language = detect_system_language();
+        let lang = resolve_language(
+            lang_override.unwrap_or(config.ui.language),
+            Some(system_language),
+        );
 
         let (tx, rx) = mpsc::channel();
 
@@ -224,14 +297,19 @@ impl App {
             change_scroll: 0,
             last_report: None,
             last_playlist_report: None,
+            last_preview_bytes: None,
             log_lines: Vec::new(),
             stats_target: StatsTarget::Destination,
             library_stats: None,
             artist_table_state: TableState::default(),
             profile_list_state,
-            status_msg: "Listo. Pulsa ? para ver los atajos.".to_string(),
+            status_msg: strings(lang).tui_ready.to_string(),
             status_is_error: false,
             status_at: None,
+            system_theme,
+            palette,
+            system_language,
+            lang,
             tx,
             rx,
         }
@@ -256,6 +334,8 @@ impl App {
         };
         let tx = self.tx.clone();
         thread::spawn(move || {
+            let sys_theme = detect_system_theme();
+            let _ = tx.send(WorkerMsg::SystemThemeDetected(sys_theme));
             let devices_res = discover_devices().map_err(|e| e.to_string());
             let dest_res = match &devices_res {
                 Ok(devs) => resolve_destination(&profile.destination, devs).map_err(|e| e.to_string()),
@@ -272,12 +352,13 @@ impl App {
     }
 
     fn start_sync_or_preview(&mut self, force_dry_run: bool) {
+        let s = strings(self.lang);
         if self.busy.is_some() {
-            self.set_status("Ya hay una tarea en ejecución. Pulsa 'c' para cancelar.", true);
+            self.set_status(s.tui_busy_cancel_hint, true);
             return;
         }
         let Some(profile) = self.current_profile().cloned() else {
-            self.set_status("No hay un perfil activo válido.", true);
+            self.set_status(s.tui_no_valid_profile, true);
             return;
         };
 
@@ -306,9 +387,9 @@ impl App {
 
         self.set_status(
             if effective_dry_run {
-                "Ejecutando simulación (--dry-run)..."
+                s.tui_running_dry_run
             } else {
-                "Sincronizando biblioteca con rsync..."
+                s.tui_running_sync
             },
             false,
         );
@@ -384,20 +465,21 @@ impl App {
     }
 
     fn start_playlists_only(&mut self) {
+        let s = strings(self.lang);
         if self.busy.is_some() {
-            self.set_status("Ya hay una tarea en ejecución.", true);
+            self.set_status(s.tui_busy, true);
             return;
         }
         let Some(profile) = self.current_profile().cloned() else {
             return;
         };
         let Some(dst) = self.resolved_dest.as_ref().map(|d| d.path.clone()) else {
-            self.set_status("Destino no disponible. Conecta y refresca primero ('r').", true);
+            self.set_status(s.tui_dest_unavailable, true);
             return;
         };
 
         self.busy = Some(BusyJob::Playlists);
-        self.set_status("Generando listas M3U/M3U8...", false);
+        self.set_status(s.tui_generating_playlists, false);
         let tx = self.tx.clone();
         let dry_run = self.dry_run;
         thread::spawn(move || {
@@ -408,8 +490,9 @@ impl App {
     }
 
     fn start_stats_scan(&mut self) {
+        let s = strings(self.lang);
         if self.busy.is_some() {
-            self.set_status("Ya hay una tarea en ejecución.", true);
+            self.set_status(s.tui_busy, true);
             return;
         }
         let Some(profile) = self.current_profile().cloned() else {
@@ -421,14 +504,14 @@ impl App {
         };
 
         let Some(root) = target_path else {
-            self.set_status("La ruta seleccionada no está montada o accesible.", true);
+            self.set_status(s.tui_target_unaccessible, true);
             return;
         };
 
         self.busy = Some(BusyJob::ScanStats);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.cancel_flag);
-        self.set_status(format!("Escaneando {}...", root.display()), false);
+        self.set_status(i18n::tui_scanning_path(self.lang, &root.display().to_string()), false);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let res = scan_library(&root, &profile.playlists, Some(&cancel))
@@ -438,6 +521,7 @@ impl App {
     }
 
     fn start_smb_mount(&mut self) {
+        let s = strings(self.lang);
         if self.busy.is_some() {
             return;
         }
@@ -445,15 +529,16 @@ impl App {
             return;
         };
         let SourceConfig::Smb { server, share, .. } = profile.source else {
-            self.set_status("El perfil activo usa una ruta local, no SMB.", false);
+            self.set_status(s.tui_local_profile_not_smb, false);
             return;
         };
         self.busy = Some(BusyJob::Mount);
-        self.set_status(format!("Montando //{server}/{share} con gio..."), false);
+        self.set_status(i18n::tui_mounting_smb(self.lang, &server, &share), false);
+        let lang = self.lang;
         let tx = self.tx.clone();
         thread::spawn(move || {
             let res = mount_smb_gio(&server, &share)
-                .map(|()| format!("Recurso //{server}/{share} montado."))
+                .map(|()| i18n::tui_mounted_smb(lang, &server, &share))
                 .map_err(|e| e.to_string());
             let _ = tx.send(WorkerMsg::MountDone(res));
         });
@@ -478,12 +563,12 @@ impl App {
             return;
         };
         if dev.mountpoint.is_some() {
-            self.set_status(format!("{} ya está montado.", dev.name), false);
+            self.set_status(i18n::tui_already_mounted(self.lang, &dev.name), false);
             return;
         }
         let dev_path = dev.dev_path.clone();
         self.busy = Some(BusyJob::Mount);
-        self.set_status(format!("Montando {dev_path}..."), false);
+        self.set_status(i18n::tui_mounting_device(self.lang, &dev_path), false);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let res = mount_block_device(&dev_path).map_err(|e| e.to_string());
@@ -505,16 +590,14 @@ impl App {
             fallback_path: dev.mountpoint.clone(),
         };
         let name = self.active_profile_name.clone();
+        let lang = self.lang;
         if let Ok((_, profile)) = self.config.get_profile_mut(Some(&name)) {
             profile.destination = new_dest;
             if let Err(e) = self.config.save(&self.config_path) {
-                self.set_status(format!("Error guardando config: {e}"), true);
+                self.set_status(i18n::tui_err_saving_cfg(lang, &e.to_string()), true);
             } else {
                 self.config_exists = true;
-                self.set_status(
-                    format!("Dispositivo '{}' asignado al perfil '{name}'.", dev.name),
-                    false,
-                );
+                self.set_status(i18n::tui_device_assigned(lang, &dev.name, &name), false);
                 self.spawn_refresh_environment();
             }
         }
@@ -571,6 +654,7 @@ impl App {
                             ch.kind,
                             ChangeKind::Added | ChangeKind::Updated | ChangeKind::Deleted
                         ) {
+                            self.progress.current_file = Some(ch.rel_path.clone());
                             self.changes.push(ch);
                         }
                     }
@@ -583,38 +667,56 @@ impl App {
                     self.busy = None;
                     match report {
                         Ok(rep) => {
+                            if rep.dry_run && !rep.cancelled {
+                                self.last_preview_bytes = Some((
+                                    self.active_profile_name.clone(),
+                                    self.delete_mode,
+                                    rep.pending_transfer_bytes(),
+                                ));
+                            } else if !rep.dry_run && !rep.cancelled {
+                                self.last_preview_bytes = None;
+                            }
+                            let lang = self.lang;
                             let summary = if rep.cancelled {
-                                "Sincronización cancelada por el usuario.".to_string()
+                                strings(lang).tui_sync_cancelled.to_string()
                             } else if rep.dry_run {
-                                format!(
-                                    "Simulación lista: +{} nuevos, ~{} act., -{} borrados ({}).",
+                                i18n::tui_dry_run_summary(
+                                    lang,
                                     rep.added_count,
                                     rep.updated_count,
                                     rep.deleted_count,
-                                    format_bytes(rep.pending_transfer_bytes())
+                                    &format_bytes(rep.pending_transfer_bytes()),
                                 )
                             } else {
-                                format!(
-                                    "Sincronización completa en {}: +{} nuevos, ~{} act., -{} borrados.",
-                                    format_duration(rep.duration_secs),
+                                i18n::tui_sync_done_summary(
+                                    lang,
+                                    &format_duration(rep.duration_secs),
                                     rep.added_count,
                                     rep.updated_count,
-                                    rep.deleted_count
+                                    rep.deleted_count,
                                 )
                             };
                             self.last_report = Some(rep);
                             if let Some(pl_res) = playlists {
                                 match pl_res {
                                     Ok(pl) => {
-                                        let pl_msg = format!(
-                                            "{summary} {} listas generadas.",
-                                            pl.playlists.len()
+                                        let pl_msg = i18n::tui_sync_with_playlists(
+                                            lang,
+                                            &summary,
+                                            pl.playlists.len(),
                                         );
                                         self.last_playlist_report = Some(pl);
                                         self.set_status(pl_msg, false);
                                     }
                                     Err(e) => {
-                                        self.set_status(format!("{summary} Error playlists: {e}"), true);
+                                        self.set_status(
+                                            i18n::tui_sync_playlists_err(
+                                                lang,
+                                                &summary,
+                                                &e.to_string(),
+                                            ),
+                                            true,
+                                        );
                                     }
                                 }
                             } else {
@@ -623,7 +725,7 @@ impl App {
                             self.spawn_refresh_environment();
                         }
                         Err(e) => {
-                            self.set_status(format!("Error en rsync: {e}"), true);
+                            self.set_status(i18n::tui_rsync_err(self.lang, &e.to_string()), true);
                         }
                     }
                 }
@@ -635,12 +737,15 @@ impl App {
                             let tracks = pl.total_tracks;
                             self.last_playlist_report = Some(pl);
                             self.set_status(
-                                format!("{n} playlists procesadas ({tracks} pistas)."),
+                                i18n::tui_playlists_processed(self.lang, n, tracks),
                                 false,
                             );
                         }
                         Err(e) => {
-                            self.set_status(format!("Error generando playlists: {e}"), true);
+                            self.set_status(
+                                i18n::tui_playlists_err(self.lang, &e.to_string()),
+                                true,
+                            );
                         }
                     }
                 }
@@ -648,10 +753,10 @@ impl App {
                     self.busy = None;
                     match res {
                         Ok(st) => {
-                            let msg = format!(
-                                "Escaneo completo: {} pistas en {}.",
+                            let msg = i18n::tui_scan_done(
+                                self.lang,
                                 st.total_tracks,
-                                format_bytes(st.total_bytes)
+                                &format_bytes(st.total_bytes),
                             );
                             if !st.top_artists.is_empty() {
                                 self.artist_table_state.select(Some(0));
@@ -660,7 +765,10 @@ impl App {
                             self.set_status(msg, false);
                         }
                         Err(e) => {
-                            self.set_status(format!("Error escaneando biblioteca: {e}"), true);
+                            self.set_status(
+                                i18n::tui_scan_err(self.lang, &e.to_string()),
+                                true,
+                            );
                         }
                     }
                 }
@@ -672,11 +780,83 @@ impl App {
                             self.spawn_refresh_environment();
                         }
                         Err(e) => {
-                            self.set_status(format!("Error al montar: {e}"), true);
+                            self.set_status(i18n::tui_mount_err(self.lang, &e.to_string()), true);
                         }
                     }
                 }
+                WorkerMsg::SystemThemeDetected(theme) => {
+                    if theme != self.system_theme {
+                        self.system_theme = theme;
+                        self.refresh_palette();
+                    }
+                }
             }
+        }
+    }
+
+    fn refresh_palette(&mut self) {
+        let resolved = resolve_theme_mode(self.config.ui.theme, Some(self.system_theme));
+        self.palette = TuiPalette::for_theme(resolved, self.config.ui.accent_rgb());
+    }
+
+    fn cycle_theme(&mut self) {
+        self.config.ui.theme = self.config.ui.theme.next();
+        if self.config.ui.theme == ThemeMode::System {
+            self.system_theme = detect_system_theme();
+        }
+        self.refresh_palette();
+        let label = match self.config.ui.theme {
+            ThemeMode::System => format!(
+                "{} ({})",
+                ThemeMode::System.label_for(self.lang),
+                self.system_theme.label_for(self.lang)
+            ),
+            other => other.label_for(self.lang).to_string(),
+        };
+        if let Err(e) = self.config.save(&self.config_path) {
+            self.set_status(i18n::tui_theme_save_err(self.lang, &label, &e.to_string()), true);
+        } else {
+            self.config_exists = true;
+            self.set_status(i18n::tui_theme_changed(self.lang, &label), false);
+        }
+    }
+
+    fn cycle_accent(&mut self) {
+        let next = next_accent_preset(self.config.ui.accent_rgb());
+        self.config.ui.accent = format_hex_rgb(next.rgb);
+        self.refresh_palette();
+        let accent_label = next.label_for(self.lang);
+        if let Err(e) = self.config.save(&self.config_path) {
+            self.set_status(
+                i18n::tui_accent_save_err(self.lang, accent_label, &e.to_string()),
+                true,
+            );
+        } else {
+            self.config_exists = true;
+            self.set_status(
+                i18n::tui_accent_changed(self.lang, accent_label, next.hex),
+                false,
+            );
+        }
+    }
+
+    fn cycle_language(&mut self) {
+        self.config.ui.language = self.config.ui.language.next();
+        self.lang = resolve_language(self.config.ui.language, Some(self.system_language));
+        self.refresh_palette();
+        let label = match self.config.ui.language {
+            LanguageMode::System => format!(
+                "{} ({})",
+                LanguageMode::System.label(self.lang),
+                self.system_language.native_name()
+            ),
+            other => other.label(self.lang).to_string(),
+        };
+        if let Err(e) = self.config.save(&self.config_path) {
+            self.set_status(i18n::tui_lang_save_err(self.lang, &label, &e.to_string()), true);
+        } else {
+            self.config_exists = true;
+            self.set_status(i18n::tui_lang_changed(self.lang, &label), false);
         }
     }
 
@@ -702,7 +882,7 @@ impl App {
             if let Some(idx) = self.config.profiles.keys().position(|k| k == &name) {
                 self.profile_list_state.select(Some(idx));
             }
-            self.set_status(format!("Perfil activo: '{name}'."), false);
+            self.set_status(i18n::tui_profile_activated(self.lang, &name), false);
             self.spawn_refresh_environment();
         }
     }
@@ -763,10 +943,22 @@ impl App {
                 self.cycle_profile();
                 return;
             }
+            KeyCode::Char('T') => {
+                self.cycle_theme();
+                return;
+            }
+            KeyCode::Char('A') => {
+                self.cycle_accent();
+                return;
+            }
+            KeyCode::Char('L') => {
+                self.cycle_language();
+                return;
+            }
             KeyCode::Char('c') => {
                 if self.busy.is_some() {
                     self.cancel_flag.store(true, Ordering::Relaxed);
-                    self.set_status("Cancelando tarea en curso...", false);
+                    self.set_status(strings(self.lang).tui_cancelling, false);
                 }
                 return;
             }
@@ -782,14 +974,15 @@ impl App {
     }
 
     fn handle_sync_key(&mut self, code: KeyCode) {
+        let s = strings(self.lang);
         match code {
             KeyCode::Char('d') => {
                 self.dry_run = !self.dry_run;
                 self.set_status(
                     if self.dry_run {
-                        "Modo simulación (--dry-run) activado."
+                        s.tui_dry_run_on
                     } else {
-                        "Modo simulación desactivado."
+                        s.tui_dry_run_off
                     },
                     false,
                 );
@@ -802,7 +995,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 self.spawn_refresh_environment();
-                self.set_status("Refrescando rutas y dispositivos...", false);
+                self.set_status(s.tui_refreshing_paths, false);
             }
             KeyCode::Char('s') | KeyCode::Enter => {
                 self.start_sync_or_preview(false);
@@ -842,7 +1035,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 self.spawn_refresh_environment();
-                self.set_status("Refrescando dispositivos lsblk...", false);
+                self.set_status(strings(self.lang).tui_refreshing_devices, false);
             }
             KeyCode::Char('u') => self.start_smb_mount(),
             KeyCode::Char('o') => self.mount_selected_device(),
@@ -933,6 +1126,7 @@ impl App {
                 }
             }
             KeyCode::Char('f') => {
+                let lang = self.lang;
                 if let Some(name) = selected_name
                     && let Ok((_, p)) = self.config.get_profile_mut(Some(&name))
                 {
@@ -941,10 +1135,7 @@ impl App {
                         PlaylistFormat::M3u => PlaylistFormat::M3u8,
                     };
                     let ext = p.playlists.format.extension();
-                    self.set_status(
-                        format!("Formato cambiado a .{ext} (pulsa 'w' para guardar)."),
-                        false,
-                    );
+                    self.set_status(i18n::tui_format_changed(lang, ext), false);
                 }
             }
             KeyCode::Char('e') => {
@@ -986,24 +1177,28 @@ impl App {
                         candidate = format!("{base_name}-{idx}");
                     }
                     let mut cloned = base_prof;
-                    cloned.description = format!("Copia de {base_name}");
+                    cloned.description = i18n::tui_copy_of(self.lang, &base_name);
                     self.config.profiles.insert(candidate.clone(), cloned);
                     if let Some(pos) = self.config.profiles.keys().position(|k| k == &candidate) {
                         self.profile_list_state.select(Some(pos));
                     }
-                    self.set_status(
-                        format!("Perfil '{candidate}' creado (pulsa 'w' para guardar)."),
-                        false,
-                    );
+                    self.set_status(i18n::tui_profile_created(self.lang, &candidate), false);
                 }
             }
             KeyCode::Char('w') => {
                 if let Err(e) = self.config.save(&self.config_path) {
-                    self.set_status(format!("Error guardando {}: {e}", self.config_path.display()), true);
+                    self.set_status(
+                        i18n::tui_cfg_save_err(
+                            self.lang,
+                            &self.config_path.display().to_string(),
+                            &e.to_string(),
+                        ),
+                        true,
+                    );
                 } else {
                     self.config_exists = true;
                     self.set_status(
-                        format!("Configuración guardada en {}", self.config_path.display()),
+                        i18n::tui_cfg_saved(self.lang, &self.config_path.display().to_string()),
                         false,
                     );
                 }
@@ -1014,8 +1209,9 @@ impl App {
 
     /// Renderiza toda la interfaz en el `Frame` de `ratatui`.
     pub fn draw(&mut self, frame: &mut Frame) {
+        let pal = self.palette;
         let area = frame.area();
-        frame.render_widget(Block::default().style(Style::default().bg(BG).fg(TEXT)), area);
+        frame.render_widget(Block::default().style(Style::default().bg(pal.bg).fg(pal.text)), area);
 
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -1041,49 +1237,61 @@ impl App {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
+        let pal = self.palette;
+        let s = strings(self.lang);
         let block = Block::default()
             .borders(Borders::BOTTOM)
-            .border_style(Style::default().fg(Color::Rgb(45, 48, 56)))
-            .style(Style::default().bg(SURFACE));
+            .border_style(Style::default().fg(pal.bar_border))
+            .style(Style::default().bg(pal.surface));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Length(24),
+                Constraint::Length(16),
                 Constraint::Min(30),
-                Constraint::Length(28),
+                Constraint::Length(42),
             ])
             .split(inner);
 
         let brand = Paragraph::new(Line::from(vec![
-            Span::styled(" ◈ ", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
-            Span::styled("MIXTAPE", Style::default().fg(TEXT).add_modifier(Modifier::BOLD)),
-            Span::styled(" TUI", Style::default().fg(MUTED)),
+            Span::styled(" ◈ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+            Span::styled("MIXTAPE", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+            Span::styled(" TUI", Style::default().fg(pal.muted)),
         ]));
         frame.render_widget(brand, cols[0]);
 
-        let titles: Vec<Line> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
+        let titles: Vec<Line> = Tab::ALL
+            .iter()
+            .map(|t| Line::from(t.title(self.lang)))
+            .collect();
         let tabs = Tabs::new(titles)
             .select(self.tab.index())
-            .style(Style::default().fg(MUTED))
-            .highlight_style(Style::default().fg(AMBER).add_modifier(Modifier::BOLD))
-            .divider(Span::styled(" │ ", Style::default().fg(Color::Rgb(55, 58, 66))));
+            .style(Style::default().fg(pal.muted))
+            .highlight_style(Style::default().fg(pal.accent).add_modifier(Modifier::BOLD))
+            .divider(Span::styled(" │ ", Style::default().fg(pal.border)));
         frame.render_widget(tabs, cols[1]);
 
+        let lang_code = self.lang.code().to_uppercase();
         let right_text = if let Some(job) = self.busy {
             Line::from(vec![
-                Span::styled("● ", Style::default().fg(AMBER)),
-                Span::styled(job.label(), Style::default().fg(AMBER)),
+                Span::styled("● ", Style::default().fg(pal.accent)),
+                Span::styled(job.label(self.lang), Style::default().fg(pal.accent)),
                 Span::raw(" "),
             ])
         } else {
             Line::from(vec![
-                Span::styled("Perfil: ", Style::default().fg(MUTED)),
+                Span::styled(format!("[{lang_code}] "), Style::default().fg(pal.sky)),
+                Span::styled(s.hdr_theme, Style::default().fg(pal.muted)),
+                Span::styled(
+                    self.config.ui.theme.label_for(self.lang),
+                    Style::default().fg(pal.accent),
+                ),
+                Span::styled(s.hdr_profile, Style::default().fg(pal.muted)),
                 Span::styled(
                     &self.active_profile_name,
-                    Style::default().fg(SKY).add_modifier(Modifier::BOLD),
+                    Style::default().fg(pal.sky).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(" "),
             ])
@@ -1093,6 +1301,9 @@ impl App {
     }
 
     fn draw_sync_tab(&self, frame: &mut Frame, area: Rect) {
+        let pal = self.palette;
+        let lang = self.lang;
+        let s = strings(lang);
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -1111,31 +1322,31 @@ impl App {
             .split(rows[0]);
 
         let src_lines = match &self.resolved_source {
-            Some(s) => vec![
+            Some(src) => vec![
                 Line::from(vec![
-                    Span::styled("● Conectado ", Style::default().fg(MINT).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("[{}]", s.method.label()), Style::default().fg(SKY)),
+                    Span::styled(s.src_connected, Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("[{}]", src.method.label_for(lang)), Style::default().fg(pal.sky)),
                 ]),
-                Line::from(Span::styled(&s.display, Style::default().fg(TEXT))),
+                Line::from(Span::styled(&src.display, Style::default().fg(pal.text))),
                 Line::from(Span::styled(
-                    s.path.display().to_string(),
-                    Style::default().fg(MUTED),
+                    src.path.display().to_string(),
+                    Style::default().fg(pal.muted),
                 )),
             ],
             None => vec![
                 Line::from(Span::styled(
-                    "● Origen no disponible",
-                    Style::default().fg(CORAL).add_modifier(Modifier::BOLD),
+                    s.src_unavailable,
+                    Style::default().fg(pal.coral).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(Span::styled(
-                    self.source_error.as_deref().unwrap_or("Verificando..."),
-                    Style::default().fg(MUTED),
+                    self.source_error.as_deref().unwrap_or(s.src_checking),
+                    Style::default().fg(pal.muted),
                 )),
             ],
         };
         frame.render_widget(
             Paragraph::new(src_lines)
-                .block(card_block("Origen Musical"))
+                .block(card_block(s.card_source, &pal))
                 .wrap(Wrap { trim: true }),
             cards[0],
         );
@@ -1144,45 +1355,49 @@ impl App {
             Some(d) => {
                 let space_line = if let Some(sp) = d.space {
                     Line::from(vec![
-                        Span::styled("Libre: ", Style::default().fg(MUTED)),
+                        Span::styled(s.dst_free_prefix, Style::default().fg(pal.muted)),
                         Span::styled(
                             format_bytes(sp.available_bytes),
-                            Style::default().fg(MINT).add_modifier(Modifier::BOLD),
+                            Style::default().fg(pal.mint).add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
-                            format!(" / {} ({:.1}% usado)", format_bytes(sp.total_bytes), sp.used_percent),
-                            Style::default().fg(MUTED),
+                            i18n::tui_space_used_suffix(
+                                lang,
+                                &format_bytes(sp.total_bytes),
+                                sp.used_percent,
+                            ),
+                            Style::default().fg(pal.muted),
                         ),
                     ])
                 } else {
-                    Line::from(Span::styled("Espacio desconocido", Style::default().fg(MUTED)))
+                    Line::from(Span::styled(s.dst_unknown_space, Style::default().fg(pal.muted)))
                 };
                 vec![
                     Line::from(vec![
-                        Span::styled("● Listo ", Style::default().fg(MINT).add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("[{}]", d.matched_by), Style::default().fg(SKY)),
+                        Span::styled(s.dst_ready, Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("[{}]", d.matched_by), Style::default().fg(pal.sky)),
                     ]),
                     Line::from(Span::styled(
                         d.path.display().to_string(),
-                        Style::default().fg(TEXT),
+                        Style::default().fg(pal.text),
                     )),
                     space_line,
                 ]
             }
             None => vec![
                 Line::from(Span::styled(
-                    "● Destino no detectado",
-                    Style::default().fg(CORAL).add_modifier(Modifier::BOLD),
+                    s.dst_unavailable,
+                    Style::default().fg(pal.coral).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(Span::styled(
-                    self.dest_error.as_deref().unwrap_or("Conecta la Micro SD o pulsa 'r'"),
-                    Style::default().fg(MUTED),
+                    self.dest_error.as_deref().unwrap_or(s.dst_hint_connect),
+                    Style::default().fg(pal.muted),
                 )),
             ],
         };
         frame.render_widget(
             Paragraph::new(dst_lines)
-                .block(card_block("Destino (SD / DAP)"))
+                .block(card_block(s.card_dest, &pal))
                 .wrap(Wrap { trim: true }),
             cards[1],
         );
@@ -1194,21 +1409,21 @@ impl App {
             .split(rows[1]);
 
         let pills = Line::from(vec![
-            pill("[d] Dry-Run", self.dry_run, AMBER),
+            pill("[d] Dry-Run", self.dry_run, pal.accent, &pal),
             Span::raw("  "),
-            pill("[m] Playlists", self.make_playlists, MINT),
+            pill("[m] Playlists", self.make_playlists, pal.mint, &pal),
             Span::raw("  "),
-            pill("[x] --delete", self.delete_mode, CORAL),
+            pill("[x] --delete", self.delete_mode, pal.coral, &pal),
             Span::raw("   "),
-            Span::styled("[s/Enter]", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
-            Span::styled(" Sincronizar  ", Style::default().fg(TEXT)),
-            Span::styled("[v]", Style::default().fg(SKY).add_modifier(Modifier::BOLD)),
-            Span::styled(" Preview  ", Style::default().fg(TEXT)),
-            Span::styled("[g]", Style::default().fg(MINT).add_modifier(Modifier::BOLD)),
-            Span::styled(" Playlists", Style::default().fg(TEXT)),
+            Span::styled("[s/Enter]", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(s.action_sync, Style::default().fg(pal.text)),
+            Span::styled("[v]", Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+            Span::styled(s.action_preview, Style::default().fg(pal.text)),
+            Span::styled("[g]", Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+            Span::styled(s.action_playlists, Style::default().fg(pal.text)),
         ]);
         frame.render_widget(
-            Paragraph::new(pills).block(card_block("Modos y Acciones")),
+            Paragraph::new(pills).block(card_block(s.card_modes, &pal)),
             ctrl_cols[0],
         );
 
@@ -1217,33 +1432,33 @@ impl App {
                 let pct = sp.used_percent.clamp(0.0, 100.0) as u16;
                 (
                     pct,
-                    format!(
-                        "{} libres / {}",
-                        format_bytes(sp.available_bytes),
-                        format_bytes(sp.total_bytes)
+                    i18n::tui_space_gauge_label(
+                        lang,
+                        &format_bytes(sp.available_bytes),
+                        &format_bytes(sp.total_bytes),
                     ),
                 )
             }
-            None => (0, "Sin destino montado".to_string()),
+            None => (0, s.dst_unmounted_gauge.to_string()),
         };
         let sd_color = if used_pct >= 92 {
-            CORAL
+            pal.coral
         } else if used_pct >= 80 {
-            AMBER
+            pal.accent
         } else {
-            MINT
+            pal.mint
         };
         frame.render_widget(
             Gauge::default()
-                .block(card_block("Capacidad Destino"))
-                .gauge_style(Style::default().fg(sd_color).bg(Color::Rgb(35, 37, 43)))
+                .block(card_block(s.card_capacity, &pal))
+                .gauge_style(Style::default().fg(sd_color).bg(pal.gauge_bg))
                 .percent(used_pct)
                 .label(sd_label),
             ctrl_cols[1],
         );
 
         // 3. Progreso de rsync
-        let prog_block = card_block("Progreso de Transferencia");
+        let prog_block = card_block(s.card_progress, &pal);
         let prog_inner = prog_block.inner(rows[2]);
         frame.render_widget(prog_block, rows[2]);
 
@@ -1255,34 +1470,34 @@ impl App {
         let info_line = if let Some(rep) = &self.last_report {
             let mut spans = vec![
                 Span::styled(
-                    if rep.dry_run { "SIMULACIÓN: " } else { "COMPLETO: " },
-                    Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                    if rep.dry_run { s.tag_dry_run } else { s.tag_done },
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!(
-                        "+{} nuevos ({})  ~{} act. ({})  -{} borrados  ({})",
+                    i18n::tui_report_counts(
+                        lang,
                         rep.added_count,
-                        format_bytes(rep.added_bytes),
+                        &format_bytes(rep.added_bytes),
                         rep.updated_count,
-                        format_bytes(rep.updated_bytes),
+                        &format_bytes(rep.updated_bytes),
                         rep.deleted_count,
-                        format_duration(rep.duration_secs)
+                        &format_duration(rep.duration_secs),
                     ),
-                    Style::default().fg(TEXT),
+                    Style::default().fg(pal.text),
                 ),
             ];
             if rep.dry_run
                 && let Some(sp) = self.resolved_dest.as_ref().and_then(|d| d.space)
             {
                 let space_span = match check_space(&sp, rep.pending_transfer_bytes()) {
-                    SpaceStatus::Ok => Span::styled("  [Espacio OK]", Style::default().fg(MINT)),
+                    SpaceStatus::Ok => Span::styled(s.space_ok_tag, Style::default().fg(pal.mint)),
                     SpaceStatus::LowSpace { margin_bytes } => Span::styled(
-                        format!("  [Espacio justo: {}]", format_bytes(margin_bytes)),
-                        Style::default().fg(AMBER),
+                        i18n::tui_low_space_tag(lang, &format_bytes(margin_bytes)),
+                        Style::default().fg(pal.accent),
                     ),
                     SpaceStatus::Insufficient { deficit_bytes } => Span::styled(
-                        format!("  [Faltan {}]", format_bytes(deficit_bytes)),
-                        Style::default().fg(CORAL).add_modifier(Modifier::BOLD),
+                        i18n::tui_short_space_tag(lang, &format_bytes(deficit_bytes)),
+                        Style::default().fg(pal.coral).add_modifier(Modifier::BOLD),
                     ),
                 };
                 spans.push(space_span);
@@ -1291,37 +1506,70 @@ impl App {
         } else {
             let file_hint = self.progress.current_file.as_deref().unwrap_or("-");
             Line::from(vec![
-                Span::styled("Archivo: ", Style::default().fg(MUTED)),
-                Span::styled(file_hint, Style::default().fg(TEXT)),
+                Span::styled(s.file_label, Style::default().fg(pal.muted)),
+                Span::styled(file_hint, Style::default().fg(pal.text)),
             ])
         };
         frame.render_widget(Paragraph::new(info_line), prog_rows[0]);
 
-        let gauge_label = if self.progress.speed.is_empty() && self.last_report.is_some() {
-            "100%".to_string()
-        } else if self.progress.speed.is_empty() {
-            "En espera".to_string()
+        let expected_bytes = if self.busy == Some(BusyJob::Sync) {
+            self.last_preview_bytes
+                .as_ref()
+                .filter(|(prof, del, _)| {
+                    prof == &self.active_profile_name && *del == self.delete_mode
+                })
+                .map(|(_, _, b)| *b)
         } else {
-            format!(
-                "{}% • {} • {} • ETA {}",
-                self.progress.percent,
-                format_bytes(self.progress.bytes_transferred),
-                self.progress.speed,
-                if self.progress.eta.is_empty() {
-                    "--:--"
+            None
+        };
+        let eff_pct = self.progress.effective_percent(expected_bytes);
+        let has_progress = !self.progress.speed.is_empty()
+            || self.progress.remaining_checks.is_some()
+            || self.progress.bytes_transferred > 0;
+
+        let gauge_label = if let Some(job) = self.busy {
+            if matches!(job, BusyJob::Sync | BusyJob::Preview) {
+                if has_progress {
+                    let chk = self
+                        .progress
+                        .checked_files()
+                        .map(|(c, t)| format!(" • {c}/{t}"))
+                        .unwrap_or_default();
+                    format!(
+                        "{:.0}% • {} • {} • ETA {}{}",
+                        eff_pct,
+                        format_bytes(self.progress.bytes_transferred),
+                        if self.progress.speed.is_empty() {
+                            "0B/s"
+                        } else {
+                            &self.progress.speed
+                        },
+                        if self.progress.eta.is_empty() {
+                            "--:--"
+                        } else {
+                            &self.progress.eta
+                        },
+                        chk
+                    )
                 } else {
-                    &self.progress.eta
+                    s.scanning_files.to_string()
                 }
-            )
+            } else {
+                job.label(lang).to_string()
+            }
+        } else if self.last_report.is_some() {
+            "100%".to_string()
+        } else {
+            s.idle.to_string()
         };
         let pct_val = if self.last_report.is_some() && self.busy.is_none() {
             100
         } else {
-            self.progress.percent as u16
+            eff_pct.round().clamp(0.0, 100.0) as u16
         };
         frame.render_widget(
             Gauge::default()
-                .gauge_style(Style::default().fg(AMBER).bg(Color::Rgb(35, 37, 43)))
+                .gauge_style(Style::default().fg(pal.accent).bg(pal.gauge_bg))
                 .percent(pct_val.min(100))
                 .label(gauge_label),
             prog_rows[1],
@@ -1335,8 +1583,8 @@ impl App {
 
         let items: Vec<ListItem> = if self.changes.is_empty() {
             vec![ListItem::new(Line::from(Span::styled(
-                "Sin cambios registrados todavía. Pulsa 'v' para simular o 's' para sincronizar.",
-                Style::default().fg(MUTED),
+                s.no_changes_yet,
+                Style::default().fg(pal.muted),
             )))]
         } else {
             self.changes
@@ -1345,29 +1593,32 @@ impl App {
                 .take(visible_height.max(1))
                 .map(|ch| {
                     let (badge, color) = match ch.kind {
-                        ChangeKind::Added => ("+ NUEVO ", MINT),
-                        ChangeKind::Updated => ("~ ACTUAL", SKY),
-                        ChangeKind::Deleted => ("- BORRAR", CORAL),
-                        ChangeKind::MetadataOnly => (". META  ", MUTED),
-                        ChangeKind::Directory => ("  DIR   ", MUTED),
+                        ChangeKind::Added => (s.badge_new, pal.mint),
+                        ChangeKind::Updated => (s.badge_update, pal.sky),
+                        ChangeKind::Deleted => (s.badge_delete, pal.coral),
+                        ChangeKind::MetadataOnly => (". META  ", pal.muted),
+                        ChangeKind::Directory => ("  DIR   ", pal.muted),
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(badge, Style::default().fg(color).add_modifier(Modifier::BOLD)),
                         Span::styled(
                             format!(" {:>9}  ", format_bytes(ch.size_bytes)),
-                            Style::default().fg(MUTED),
+                            Style::default().fg(pal.muted),
                         ),
-                        Span::styled(&ch.rel_path, Style::default().fg(TEXT)),
+                        Span::styled(&ch.rel_path, Style::default().fg(pal.text)),
                     ]))
                 })
                 .collect()
         };
 
-        let title = format!("Cambios ({total}) — j/k para desplazar");
-        frame.render_widget(List::new(items).block(card_block(&title)), rows[3]);
+        let title = i18n::tui_changes_title(lang, total);
+        frame.render_widget(List::new(items).block(card_block(&title, &pal)), rows[3]);
     }
 
     fn draw_devices_tab(&mut self, frame: &mut Frame, area: Rect) {
+        let pal = self.palette;
+        let lang = self.lang;
+        let s = strings(lang);
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(8), Constraint::Length(5)])
@@ -1375,9 +1626,17 @@ impl App {
             .split(area);
 
         let filtered: Vec<StorageDevice> = self.filtered_devices().into_iter().cloned().collect();
-        let header = Row::new(["Disp.", "Etiqueta", "UUID", "Transp.", "Tamaño", "Libre", "Montaje"])
-            .style(Style::default().fg(AMBER).add_modifier(Modifier::BOLD))
-            .height(1);
+        let header = Row::new([
+            s.tbl_dev,
+            s.tbl_label,
+            s.tbl_uuid,
+            s.tbl_transp,
+            s.tbl_size,
+            s.tbl_free,
+            s.tbl_mount,
+        ])
+        .style(Style::default().fg(pal.accent).add_modifier(Modifier::BOLD))
+        .height(1);
 
         let table_rows: Vec<Row> = filtered
             .iter()
@@ -1391,7 +1650,7 @@ impl App {
                     .mountpoint
                     .as_ref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(no montado)".to_string());
+                    .unwrap_or_else(|| s.cli_not_mounted.to_string());
                 Row::new([
                     Cell::from(d.name.clone()),
                     Cell::from(d.label.clone().unwrap_or_else(|| "-".to_string())),
@@ -1404,14 +1663,14 @@ impl App {
             })
             .collect();
 
-        let title = format!(
-            "Dispositivos ({}) — [a] {} | [o] Montar | [Enter] Asignar al perfil",
+        let title = i18n::tui_devices_title(
+            lang,
             filtered.len(),
             if self.show_all_devices {
-                "Solo extraíbles"
+                s.dev_only_removable
             } else {
-                "Mostrar todos"
-            }
+                s.dev_show_all
+            },
         );
         let table = Table::new(
             table_rows,
@@ -1426,8 +1685,8 @@ impl App {
             ],
         )
         .header(header)
-        .block(card_block(&title))
-        .row_highlight_style(Style::default().bg(Color::Rgb(42, 46, 56)).fg(AMBER));
+        .block(card_block(&title, &pal))
+        .row_highlight_style(Style::default().bg(pal.highlight_bg).fg(pal.accent));
 
         frame.render_stateful_widget(table, rows[0], &mut self.device_table_state);
 
@@ -1436,44 +1695,50 @@ impl App {
                 if let Some(res) = &self.resolved_source {
                     vec![
                         Line::from(vec![
-                            Span::styled("SMB Montado: ", Style::default().fg(MINT).add_modifier(Modifier::BOLD)),
+                            Span::styled(
+                                s.smb_mounted,
+                                Style::default().fg(pal.mint).add_modifier(Modifier::BOLD),
+                            ),
                             Span::styled(
                                 format!("//{server}/{share} → {}", res.path.display()),
-                                Style::default().fg(TEXT),
+                                Style::default().fg(pal.text),
                             ),
                         ]),
-                        Line::from(Span::styled(
-                            "Pulsa 'r' para refrescar o 'u' para intentar montar con gio.",
-                            Style::default().fg(MUTED),
-                        )),
+                        Line::from(Span::styled(s.smb_mounted_hint, Style::default().fg(pal.muted))),
                     ]
                 } else {
                     vec![
                         Line::from(vec![
-                            Span::styled("SMB Desconectado: ", Style::default().fg(CORAL).add_modifier(Modifier::BOLD)),
-                            Span::styled(format!("//{server}/{share}"), Style::default().fg(TEXT)),
+                            Span::styled(
+                                s.smb_disconnected,
+                                Style::default().fg(pal.coral).add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(format!("//{server}/{share}"), Style::default().fg(pal.text)),
                         ]),
                         Line::from(Span::styled(
-                            "Pulsa 'u' para montar vía gio mount o monta la carpeta en tu gestor de archivos.",
-                            Style::default().fg(MUTED),
+                            s.smb_disconnected_hint,
+                            Style::default().fg(pal.muted),
                         )),
                     ]
                 }
             }
-            Some(SourceConfig::Local { path }) => vec![Line::from(format!(
-                "Origen local configurado: {}",
-                path.display()
+            Some(SourceConfig::Local { path }) => vec![Line::from(i18n::tui_local_source_line(
+                lang,
+                &path.display().to_string(),
             ))],
-            None => vec![Line::from("Sin perfil activo")],
+            None => vec![Line::from(s.no_active_profile)],
         };
 
         frame.render_widget(
-            Paragraph::new(smb_info).block(card_block("Recurso SMB / Origen")),
+            Paragraph::new(smb_info).block(card_block(s.card_smb_source, &pal)),
             rows[1],
         );
     }
 
     fn draw_stats_tab(&mut self, frame: &mut Frame, area: Rect) {
+        let pal = self.palette;
+        let lang = self.lang;
+        let s = strings(lang);
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -1485,45 +1750,42 @@ impl App {
             .split(area);
 
         let target_label = match self.stats_target {
-            StatsTarget::Destination => "Destino (SD)",
-            StatsTarget::Source => "Origen (SMB / Local)",
+            StatsTarget::Destination => s.target_dest,
+            StatsTarget::Source => s.target_src,
         };
 
         let kpi_text = if let Some(st) = &self.library_stats {
             vec![
                 Line::from(vec![
-                    Span::styled("Objetivo: ", Style::default().fg(MUTED)),
-                    Span::styled(target_label, Style::default().fg(SKY).add_modifier(Modifier::BOLD)),
-                    Span::styled("  •  Ruta: ", Style::default().fg(MUTED)),
-                    Span::styled(st.root.display().to_string(), Style::default().fg(TEXT)),
+                    Span::styled(s.stat_target, Style::default().fg(pal.muted)),
+                    Span::styled(target_label, Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+                    Span::styled(s.stat_path, Style::default().fg(pal.muted)),
+                    Span::styled(st.root.display().to_string(), Style::default().fg(pal.text)),
                 ]),
                 Line::from(vec![
-                    Span::styled("Pistas: ", Style::default().fg(MUTED)),
-                    Span::styled(st.total_tracks.to_string(), Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
-                    Span::styled("   Artistas: ", Style::default().fg(MUTED)),
-                    Span::styled(st.artists_count.to_string(), Style::default().fg(MINT).add_modifier(Modifier::BOLD)),
-                    Span::styled("   Álbumes: ", Style::default().fg(MUTED)),
-                    Span::styled(st.albums_count.to_string(), Style::default().fg(SKY).add_modifier(Modifier::BOLD)),
-                    Span::styled("   Tamaño: ", Style::default().fg(MUTED)),
-                    Span::styled(format_bytes(st.total_bytes), Style::default().fg(TEXT).add_modifier(Modifier::BOLD)),
-                    Span::styled("   Playlists: ", Style::default().fg(MUTED)),
-                    Span::styled(st.playlist_count.to_string(), Style::default().fg(TEXT)),
+                    Span::styled(s.stat_tracks, Style::default().fg(pal.muted)),
+                    Span::styled(st.total_tracks.to_string(), Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(s.stat_artists, Style::default().fg(pal.muted)),
+                    Span::styled(st.artists_count.to_string(), Style::default().fg(pal.mint).add_modifier(Modifier::BOLD)),
+                    Span::styled(s.stat_albums, Style::default().fg(pal.muted)),
+                    Span::styled(st.albums_count.to_string(), Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
+                    Span::styled(s.stat_size, Style::default().fg(pal.muted)),
+                    Span::styled(format_bytes(st.total_bytes), Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+                    Span::styled(s.stat_playlists, Style::default().fg(pal.muted)),
+                    Span::styled(st.playlist_count.to_string(), Style::default().fg(pal.text)),
                 ]),
             ]
         } else {
             vec![
                 Line::from(vec![
-                    Span::styled("Objetivo actual: ", Style::default().fg(MUTED)),
-                    Span::styled(target_label, Style::default().fg(SKY).add_modifier(Modifier::BOLD)),
+                    Span::styled(s.stat_current_target, Style::default().fg(pal.muted)),
+                    Span::styled(target_label, Style::default().fg(pal.sky).add_modifier(Modifier::BOLD)),
                 ]),
-                Line::from(Span::styled(
-                    "Pulsa 'r' o Enter para escanear la biblioteca, o 't' para cambiar Destino/Origen.",
-                    Style::default().fg(MUTED),
-                )),
+                Line::from(Span::styled(s.stat_empty_hint, Style::default().fg(pal.muted))),
             ]
         };
         frame.render_widget(
-            Paragraph::new(kpi_text).block(card_block("Resumen de Biblioteca ([t] Destino/Origen, [r] Escanear)")),
+            Paragraph::new(kpi_text).block(card_block(s.card_library_summary, &pal)),
             rows[0],
         );
 
@@ -1539,20 +1801,26 @@ impl App {
                         "░".repeat(24usize.saturating_sub(filled.min(24)))
                     );
                     Line::from(vec![
-                        Span::styled(format!(" {:<6} ", f.extension), Style::default().fg(AMBER)),
-                        Span::styled(bar, Style::default().fg(SKY)),
+                        Span::styled(format!(" {:<6} ", f.extension), Style::default().fg(pal.accent)),
+                        Span::styled(bar, Style::default().fg(pal.sky)),
                         Span::styled(
-                            format!(" {:>5.1}%  {:>5} pistas  ({})", f.percent_tracks, f.count, format_bytes(f.bytes)),
-                            Style::default().fg(TEXT),
+                            format!(
+                                " {:>5.1}%  {:>5} {}  ({})",
+                                f.percent_tracks,
+                                f.count,
+                                s.cli_tracks_word,
+                                format_bytes(f.bytes)
+                            ),
+                            Style::default().fg(pal.text),
                         ),
                     ])
                 })
                 .collect()
         } else {
-            vec![Line::from(Span::styled("Sin datos aún.", Style::default().fg(MUTED)))]
+            vec![Line::from(Span::styled(s.no_data_yet, Style::default().fg(pal.muted)))]
         };
         frame.render_widget(
-            Paragraph::new(format_lines).block(card_block("Formatos de Audio")),
+            Paragraph::new(format_lines).block(card_block(s.card_audio_formats, &pal)),
             rows[1],
         );
 
@@ -1571,8 +1839,8 @@ impl App {
         } else {
             Vec::new()
         };
-        let header = Row::new(["Artista", "Álbumes", "Pistas", "Tamaño"])
-            .style(Style::default().fg(AMBER).add_modifier(Modifier::BOLD));
+        let header = Row::new([s.tbl_artist, s.tbl_albums, s.tbl_tracks, s.tbl_size])
+            .style(Style::default().fg(pal.accent).add_modifier(Modifier::BOLD));
         let table = Table::new(
             artist_rows,
             [
@@ -1583,12 +1851,15 @@ impl App {
             ],
         )
         .header(header)
-        .block(card_block("Top Artistas"))
-        .row_highlight_style(Style::default().bg(Color::Rgb(42, 46, 56)).fg(AMBER));
+        .block(card_block(s.card_top_artists, &pal))
+        .row_highlight_style(Style::default().bg(pal.highlight_bg).fg(pal.accent));
         frame.render_stateful_widget(table, rows[2], &mut self.artist_table_state);
     }
 
     fn draw_profiles_tab(&mut self, frame: &mut Frame, area: Rect) {
+        let pal = self.palette;
+        let lang = self.lang;
+        let s = strings(lang);
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(28), Constraint::Min(30)])
@@ -1601,15 +1872,20 @@ impl App {
             .map(|k| {
                 let marker = if k == &self.active_profile_name { "★ " } else { "  " };
                 ListItem::new(Line::from(vec![
-                    Span::styled(marker, Style::default().fg(AMBER)),
-                    Span::styled(k, Style::default().fg(TEXT)),
+                    Span::styled(marker, Style::default().fg(pal.accent)),
+                    Span::styled(k, Style::default().fg(pal.text)),
                 ]))
             })
             .collect();
 
         let list = List::new(items)
-            .block(card_block("Perfiles ([Enter] Activar)"))
-            .highlight_style(Style::default().bg(Color::Rgb(42, 46, 56)).fg(AMBER).add_modifier(Modifier::BOLD));
+            .block(card_block(s.card_profiles, &pal))
+            .highlight_style(
+                Style::default()
+                    .bg(pal.highlight_bg)
+                    .fg(pal.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
         frame.render_stateful_widget(list, cols[0], &mut self.profile_list_state);
 
         let selected_key = self
@@ -1635,99 +1911,101 @@ impl App {
                     label,
                     fallback_path,
                     ..
-                } => format!(
-                    "Dispositivo UUID={}, Etiqueta={}, Fallback={}",
+                } => i18n::tui_device_spec(
+                    lang,
                     uuid.as_deref().unwrap_or("-"),
                     label.as_deref().unwrap_or("-"),
-                    fallback_path
+                    &fallback_path
                         .as_ref()
                         .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "-".to_string())
+                        .unwrap_or_else(|| "-".to_string()),
                 ),
-                DestinationConfig::Path { path } => format!("Ruta: {}", path.display()),
+                DestinationConfig::Path { path } => {
+                    i18n::tui_path_spec(lang, &path.display().to_string())
+                }
             };
 
             vec![
                 Line::from(vec![
-                    Span::styled("Perfil: ", Style::default().fg(MUTED)),
-                    Span::styled(&selected_key, Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!(" — {}", prof.description), Style::default().fg(TEXT)),
+                    Span::styled(s.prof_label, Style::default().fg(pal.muted)),
+                    Span::styled(&selected_key, Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!(" — {}", prof.description), Style::default().fg(pal.text)),
                 ]),
                 Line::from(""),
                 Line::from(vec![
-                    Span::styled("Origen:  ", Style::default().fg(SKY)),
-                    Span::styled(src_line, Style::default().fg(TEXT)),
+                    Span::styled(s.prof_source, Style::default().fg(pal.sky)),
+                    Span::styled(src_line, Style::default().fg(pal.text)),
                 ]),
                 Line::from(vec![
-                    Span::styled("Destino: ", Style::default().fg(SKY)),
-                    Span::styled(dst_line, Style::default().fg(TEXT)),
+                    Span::styled(s.prof_dest, Style::default().fg(pal.sky)),
+                    Span::styled(dst_line, Style::default().fg(pal.text)),
                 ]),
                 Line::from(vec![
-                    Span::styled("Rsync:   ", Style::default().fg(SKY)),
+                    Span::styled("Rsync:   ", Style::default().fg(pal.sky)),
                     Span::styled(
                         format!(
                             "modify-window={}, update_only={}, delete={}",
                             prof.sync.modify_window, prof.sync.update_only, prof.sync.delete
                         ),
-                        Style::default().fg(TEXT),
+                        Style::default().fg(pal.text),
                     ),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "Opciones rápidas de Playlists (edición en vivo):",
-                    Style::default().fg(AMBER),
+                    s.prof_playlist_opts_title,
+                    Style::default().fg(pal.accent),
                 )),
-                Line::from(format!(
-                    "  [f] Formato: .{}   [e] #EXTM3U: {}",
+                Line::from(i18n::tui_playlist_fmt_line(
+                    lang,
                     prof.playlists.format.extension(),
-                    si_no(prof.playlists.extended_header)
+                    yes_no(lang, prof.playlists.extended_header),
                 )),
-                Line::from(format!(
-                    "  [1] Artista: {}   [2] Álbum: {}   [3] Global: {}",
-                    si_no(prof.playlists.generate_artist),
-                    si_no(prof.playlists.generate_album),
-                    si_no(prof.playlists.generate_all)
+                Line::from(i18n::tui_playlist_toggles_line(
+                    lang,
+                    yes_no(lang, prof.playlists.generate_artist),
+                    yes_no(lang, prof.playlists.generate_album),
+                    yes_no(lang, prof.playlists.generate_all),
                 )),
-                Line::from(format!(
-                    "  Carpeta: {}/   Prefijo relativo: '{}'",
-                    prof.playlists.directory, prof.playlists.relative_prefix
+                Line::from(i18n::tui_playlist_dir_line(
+                    lang,
+                    &prof.playlists.directory,
+                    &prof.playlists.relative_prefix,
                 )),
                 Line::from(""),
+                Line::from(Span::styled(s.prof_keys_hint, Style::default().fg(pal.mint))),
                 Line::from(Span::styled(
-                    "[n] Clonar perfil   [w] Guardar config.toml",
-                    Style::default().fg(MINT),
-                )),
-                Line::from(Span::styled(
-                    format!("Archivo: {}", self.config_path.display()),
-                    Style::default().fg(MUTED),
+                    i18n::tui_file_line(lang, &self.config_path.display().to_string()),
+                    Style::default().fg(pal.muted),
                 )),
             ]
         } else {
-            vec![Line::from("No hay perfiles.")]
+            vec![Line::from(s.no_profiles)]
         };
 
         frame.render_widget(
             Paragraph::new(detail_lines)
-                .block(card_block("Inspector y Edición de Perfil"))
+                .block(card_block(s.card_profile_inspector, &pal))
                 .wrap(Wrap { trim: false }),
             cols[1],
         );
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        let pal = self.palette;
+        let s = strings(self.lang);
         let block = Block::default()
             .borders(Borders::TOP)
-            .border_style(Style::default().fg(Color::Rgb(45, 48, 56)))
-            .style(Style::default().bg(SURFACE));
+            .border_style(Style::default().fg(pal.bar_border))
+            .style(Style::default().bg(pal.surface));
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
+            .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(inner);
 
-        let msg_color = if self.status_is_error { CORAL } else { TEXT };
+        let msg_color = if self.status_is_error { pal.coral } else { pal.text };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
@@ -1738,14 +2016,20 @@ impl App {
 
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("Tab ", Style::default().fg(AMBER)),
-                Span::styled("Cambiar vista  ", Style::default().fg(MUTED)),
-                Span::styled("p ", Style::default().fg(AMBER)),
-                Span::styled("Perfil  ", Style::default().fg(MUTED)),
-                Span::styled("? ", Style::default().fg(AMBER)),
-                Span::styled("Ayuda  ", Style::default().fg(MUTED)),
-                Span::styled("q ", Style::default().fg(AMBER)),
-                Span::styled("Salir ", Style::default().fg(MUTED)),
+                Span::styled("Tab ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_view, Style::default().fg(pal.muted)),
+                Span::styled("T ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_theme, Style::default().fg(pal.muted)),
+                Span::styled("A ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_accent, Style::default().fg(pal.muted)),
+                Span::styled("L ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_lang, Style::default().fg(pal.muted)),
+                Span::styled("p ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_profile, Style::default().fg(pal.muted)),
+                Span::styled("? ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_help, Style::default().fg(pal.muted)),
+                Span::styled("q ", Style::default().fg(pal.accent)),
+                Span::styled(s.footer_quit, Style::default().fg(pal.muted)),
             ]))
             .alignment(Alignment::Right),
             cols[1],
@@ -1753,38 +2037,42 @@ impl App {
     }
 
     fn draw_help_overlay(&self, frame: &mut Frame, area: Rect) {
-        let popup = centered_rect(70, 70, area);
+        let pal = self.palette;
+        let s = strings(self.lang);
+        let popup = centered_rect(72, 78, area);
         frame.render_widget(Clear, popup);
         let lines = vec![
-            Line::from(Span::styled("Atajos de teclado", Style::default().fg(AMBER).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(s.help_heading, Style::default().fg(pal.accent).add_modifier(Modifier::BOLD))),
             Line::from(""),
-            Line::from("Generales:"),
-            Line::from("  Tab / Shift+Tab / 1-4   Cambiar de pestaña"),
-            Line::from("  p                       Rotar perfil activo"),
-            Line::from("  c                       Cancelar tarea en ejecución"),
-            Line::from("  ?                       Mostrar / ocultar esta ayuda"),
-            Line::from("  q / Ctrl+C              Salir"),
+            Line::from(s.help_general),
+            Line::from(s.help_tabs),
+            Line::from(s.help_profile_key),
+            Line::from(s.help_theme_accent),
+            Line::from(s.help_lang_key),
+            Line::from(s.help_cancel),
+            Line::from(s.help_toggle),
+            Line::from(s.help_quit),
             Line::from(""),
-            Line::from("Sincronización (Tab 1):"),
-            Line::from("  d / m / x               Alternar Dry-Run / Playlists / --delete"),
-            Line::from("  s / Enter               Ejecutar sincronización"),
-            Line::from("  v                       Vista previa (--dry-run)"),
-            Line::from("  g                       Generar solo playlists"),
-            Line::from("  r                       Refrescar rutas y SD"),
+            Line::from(s.help_sync_section),
+            Line::from(s.help_sync_toggles),
+            Line::from(s.help_sync_run),
+            Line::from(s.help_sync_preview),
+            Line::from(s.help_sync_playlists),
+            Line::from(s.help_sync_refresh),
             Line::from(""),
-            Line::from("Dispositivos (Tab 2) y Estadísticas (Tab 3):"),
-            Line::from("  a / o / u / Enter       Todos / Montar SD / Montar SMB / Asignar"),
-            Line::from("  t / r                   Alternar Destino/Origen y escanear"),
+            Line::from(s.help_dev_stats_section),
+            Line::from(s.help_dev_keys),
+            Line::from(s.help_stats_keys),
         ];
         frame.render_widget(
             Paragraph::new(lines)
                 .block(
                     Block::default()
-                        .title(" Ayuda (Esc o ? para cerrar) ")
+                        .title(s.help_title)
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(AMBER))
-                        .style(Style::default().bg(SURFACE).fg(TEXT)),
+                        .border_style(Style::default().fg(pal.accent))
+                        .style(Style::default().bg(pal.surface).fg(pal.text)),
                 )
                 .wrap(Wrap { trim: false }),
             popup,
@@ -1792,34 +2080,44 @@ impl App {
     }
 }
 
-fn card_block(title: &str) -> Block<'_> {
+fn card_block<'a>(title: &'a str, pal: &TuiPalette) -> Block<'a> {
     Block::default()
         .title(format!(" {title} "))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::Rgb(55, 59, 69)))
-        .style(Style::default().bg(SURFACE).fg(TEXT))
+        .border_style(Style::default().fg(pal.border))
+        .style(Style::default().bg(pal.surface).fg(pal.text))
 }
 
-fn pill(label: &str, active: bool, active_color: Color) -> Span<'static> {
+fn contrast_fg(color: Color) -> Color {
+    match color {
+        Color::Rgb(r, g, b) => {
+            let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+            if luma >= 155.0 {
+                Color::Rgb(16, 17, 20)
+            } else {
+                Color::Rgb(250, 251, 253)
+            }
+        }
+        _ => Color::Rgb(16, 17, 20),
+    }
+}
+
+fn pill(label: &str, active: bool, active_color: Color, pal: &TuiPalette) -> Span<'static> {
     if active {
         Span::styled(
             format!(" {label}: ON "),
             Style::default()
                 .bg(active_color)
-                .fg(Color::Rgb(16, 17, 20))
+                .fg(contrast_fg(active_color))
                 .add_modifier(Modifier::BOLD),
         )
     } else {
         Span::styled(
             format!(" {label}: off "),
-            Style::default().bg(Color::Rgb(36, 38, 44)).fg(MUTED),
+            Style::default().bg(pal.pill_off_bg).fg(pal.muted),
         )
     }
-}
-
-fn si_no(v: bool) -> &'static str {
-    if v { "Sí" } else { "No" }
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
@@ -1856,6 +2154,7 @@ pub fn run(
     config_path: PathBuf,
     config_exists: bool,
     profile_override: Option<String>,
+    lang_override: Option<LanguageMode>,
 ) -> Result<()> {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -1873,7 +2172,13 @@ pub fn run(
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
-    let mut app = App::new(config, config_path, config_exists, profile_override);
+    let mut app = App::new(
+        config,
+        config_path,
+        config_exists,
+        profile_override,
+        lang_override,
+    );
     app.spawn_refresh_environment();
 
     while !app.should_quit {
@@ -1897,22 +2202,29 @@ mod tests {
 
     #[test]
     fn renders_all_four_tabs_without_panic() {
-        let cfg = MixtapeConfig::default();
-        let mut app = App::new(cfg, PathBuf::from("/tmp/config.toml"), false, None);
-        app.changes.push(FileChange {
-            kind: ChangeKind::Added,
-            size_bytes: 2048,
-            rel_path: "Artist/Album/01.flac".to_string(),
-        });
+        for (mode, lang_mode) in [
+            (ThemeMode::Dark, LanguageMode::Es),
+            (ThemeMode::Light, LanguageMode::En),
+        ] {
+            let mut cfg = MixtapeConfig::default();
+            cfg.ui.theme = mode;
+            cfg.ui.language = lang_mode;
+            let mut app = App::new(cfg, PathBuf::from("/tmp/config.toml"), false, None, None);
+            app.changes.push(FileChange {
+                kind: ChangeKind::Added,
+                size_bytes: 2048,
+                rel_path: "Artist/Album/01.flac".to_string(),
+            });
 
-        let backend = TestBackend::new(110, 32);
-        let mut terminal = Terminal::new(backend).unwrap();
+            let backend = TestBackend::new(110, 32);
+            let mut terminal = Terminal::new(backend).unwrap();
 
-        for tab in Tab::ALL {
-            app.tab = tab;
+            for tab in Tab::ALL {
+                app.tab = tab;
+                terminal.draw(|f| app.draw(f)).unwrap();
+            }
+            app.show_help = true;
             terminal.draw(|f| app.draw(f)).unwrap();
         }
-        app.show_help = true;
-        terminal.draw(|f| app.draw(f)).unwrap();
     }
 }
